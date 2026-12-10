@@ -1,5 +1,8 @@
 import os
 import sys
+import msvcrt
+import ctypes
+import ctypes.wintypes
 import json
 import math
 import array
@@ -40,6 +43,27 @@ os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
 
 
 HUB_WS_URL = os.environ.get("NOVA_HUB_WS", "ws://127.0.0.1:8000/ws/audio?platform=windows")
+hud_lock_handle = None
+
+
+def acquire_hud_instance_lock() -> bool:
+    global hud_lock_handle
+    lock_dir = Path(__file__).resolve().parent.parent / "runtime"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / "hud.lock"
+    hud_lock_handle = lock_path.open("a+", encoding="utf-8")
+    try:
+        hud_lock_handle.seek(0)
+        msvcrt.locking(hud_lock_handle.fileno(), msvcrt.LK_NBLCK, 1)
+        hud_lock_handle.seek(0)
+        hud_lock_handle.truncate()
+        hud_lock_handle.write(str(os.getpid()))
+        hud_lock_handle.flush()
+        return True
+    except OSError:
+        hud_lock_handle.close()
+        hud_lock_handle = None
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -497,6 +521,8 @@ class NovaOrbitalCompanion(QWidget):
         self._peek_active = False
         self._peek_base_position = self.pos()
         self._peek_target_position = QPoint(self.pos())
+        self._hotkey_registered = False
+        self._hotkey_hwnd = int(self.winId())
         self.setWindowOpacity(1.0)
 
         self.head_pm = self._bake_head()
@@ -521,9 +547,44 @@ class NovaOrbitalCompanion(QWidget):
         self.clock.start(16)  # 60 FPS
 
     def _register_global_hotkey(self):
-        # Native hotkey registration is intentionally disabled: it is unsafe in
-        # remote/hosted Windows sessions and the on-screen controls provide the same actions.
-        return
+        if os.environ.get("NOVA_ENABLE_GLOBAL_HOTKEY", "0").strip().lower() not in ("1", "true", "yes"):
+            return
+        win_dll = getattr(ctypes, "windll", None)
+        if win_dll is None:
+            return
+        try:
+            register_hot_key = win_dll.user32.RegisterHotKey
+            register_hot_key.argtypes = (
+                ctypes.wintypes.HWND,
+                ctypes.c_int,
+                ctypes.c_uint,
+                ctypes.c_uint,
+            )
+            register_hot_key.restype = ctypes.wintypes.BOOL
+            success = register_hot_key(
+                ctypes.wintypes.HWND(self._hotkey_hwnd),
+                9001,
+                0x0002 | 0x0001,
+                0x4E,
+            )
+            self._hotkey_registered = bool(success)
+        except (AttributeError, OSError):
+            self._hotkey_registered = False
+
+    def nativeEvent(self, eventType, message):
+        if not self._hotkey_registered:
+            return super().nativeEvent(eventType, message)
+        if eventType == b"windows_generic_MSG" and message is not None:
+            try:
+                addr = int(message)
+                msg = ctypes.wintypes.MSG.from_address(addr)
+                if msg.message == 0x0312 and msg.wParam == 9001:
+                    self._restore_full_window()
+                    self.toggle_capture(loopback=True)
+                    return True, 0
+            except (TypeError, ValueError, OSError):
+                pass
+        return super().nativeEvent(eventType, message)
 
     def _bake_head(self) -> QPixmap:
         pm = QPixmap(140, 145)
@@ -905,6 +966,17 @@ class NovaOrbitalCompanion(QWidget):
 
     def closeEvent(self, event):
         del event
+        if self._hotkey_registered:
+            try:
+                win_dll = getattr(ctypes, "windll", None)
+                if win_dll is not None:
+                    unregister_hot_key = win_dll.user32.UnregisterHotKey
+                    unregister_hot_key.argtypes = (ctypes.wintypes.HWND, ctypes.c_int)
+                    unregister_hot_key.restype = ctypes.wintypes.BOOL
+                    unregister_hot_key(ctypes.wintypes.HWND(self._hotkey_hwnd), 9001)
+            except (AttributeError, OSError):
+                pass
+            self._hotkey_registered = False
         self.capture.stop()
         self.link.shutdown()
         super().closeEvent(event)
@@ -990,6 +1062,8 @@ class NovaOrbitalCompanion(QWidget):
 
 
 if __name__ == "__main__":
+    if not acquire_hud_instance_lock():
+        raise SystemExit(0)
     app = QApplication(sys.argv)
     app.setApplicationName("N.O.V.A. Agent OS")
     hud = NovaOrbitalCompanion()

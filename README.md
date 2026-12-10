@@ -83,6 +83,15 @@ The robot window remains `270×270`. It peeks toward the nearest screen edge aft
 
 Permanent startup is managed by `startup_watchdog.py`, registered through the current user's Windows Run registry entry.
 
+## Reliability and Security
+
+- The watchdog and Hub/HUD use local PID locks to prevent duplicate long-running processes.
+- Child process output is captured under `logs/` with rotating 2 MB log files.
+- The watchdog uses exponential restart backoff to avoid rapid crash loops.
+- Set `NOVA_ENABLE_GLOBAL_HOTKEY=1` to opt in to `Ctrl+Alt+N`; it is disabled by default for hosted/remote Windows sessions and is unregistered during clean HUD shutdown.
+- Set `NOVA_ACCESS_TOKEN` to require Bearer authentication on protected and mutating API routes.
+- SLATE imports preserve ISO or floating-time timestamp semantics and include `last_synced_at` freshness metadata.
+
 ## Privacy and Approval
 
 N.O.V.A. redacts:

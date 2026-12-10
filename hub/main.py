@@ -1,6 +1,8 @@
 import os
 import json
 import logging
+import hmac
+import msvcrt
 from contextlib import asynccontextmanager
 from typing import Any, Literal, Optional
 from pathlib import Path
@@ -40,6 +42,27 @@ state_lock = threading.Lock()
 tasks_path = Path(__file__).resolve().parent / "nova_tasks.json"
 alerts_path = Path(__file__).resolve().parent / "nova_alerts.json"
 actions_path = Path(__file__).resolve().parent / "nova_actions.json"
+runtime_dir = Path(__file__).resolve().parent / "runtime"
+runtime_dir.mkdir(parents=True, exist_ok=True)
+hub_lock_handle = None
+
+
+def acquire_hub_instance_lock() -> bool:
+    global hub_lock_handle
+    lock_path = runtime_dir / "hub.lock"
+    hub_lock_handle = lock_path.open("a+", encoding="utf-8")
+    try:
+        hub_lock_handle.seek(0)
+        msvcrt.locking(hub_lock_handle.fileno(), msvcrt.LK_NBLCK, 1)
+        hub_lock_handle.seek(0)
+        hub_lock_handle.truncate()
+        hub_lock_handle.write(str(os.getpid()))
+        hub_lock_handle.flush()
+        return True
+    except OSError:
+        hub_lock_handle.close()
+        hub_lock_handle = None
+        return False
 
 
 class CorrectionRequest(BaseModel):
@@ -105,7 +128,7 @@ def check_token(authorization: Optional[str] = Header(default=None)) -> None:
     if not authorization:
         raise HTTPException(status_code=401, detail="Unauthorized Spoke")
     scheme, _, credential = authorization.partition(" ")
-    if scheme.lower() != "bearer" or credential.strip() != expected:
+    if scheme.lower() != "bearer" or not hmac.compare_digest(credential.strip(), expected):
         raise HTTPException(status_code=401, detail="Unauthorized Spoke")
 
 
@@ -114,6 +137,8 @@ async def lifespan(app: FastAPI):
     global nova, learning_store, slate_store
     del app
     try:
+        if not acquire_hub_instance_lock():
+            raise RuntimeError("Another N.O.V.A. Neural Hub instance is already running")
         learning_store = AdaptiveLearner()
         nova = NovaOrchestrator(
             brain=NeuralAudioBrain(),
@@ -141,7 +166,12 @@ app.add_middleware(
 
 @app.get("/health")
 async def health() -> dict[str, object]:
-    return {"status": "online", "system": "N.O.V.A. Agent OS", "model": os.environ.get("GEMINI_MODEL")}
+    return {
+        "status": "online",
+        "system": "N.O.V.A. Agent OS",
+        "model": os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+        "pid": os.getpid(),
+    }
 
 
 @app.post("/api/decode")
@@ -384,11 +414,15 @@ async def ingest_slate_notes(payload: SlateNotesRequest, authorization: Optional
 
 
 @app.get("/api/slate/deadlines")
-async def slate_deadlines(authorization: Optional[str] = Header(default=None)) -> dict[str, list[dict[str, Any]]]:
+async def slate_deadlines(authorization: Optional[str] = Header(default=None)) -> dict[str, Any]:
     check_token(authorization)
     if slate_store is None:
         raise HTTPException(status_code=503, detail="SLATE store initializing")
-    return {"deadlines": await slate_store.deadlines()}
+    snapshot = await slate_store.snapshot()
+    return {
+        "deadlines": snapshot["deadlines"],
+        "sync": snapshot["sync"],
+    }
 
 
 @app.post("/api/copilot/assist")
@@ -443,6 +477,8 @@ async def approve_action(payload: ActionRequest, authorization: Optional[str] = 
         if not isinstance(actions, dict) or action_id_value not in actions:
             raise HTTPException(status_code=404, detail="Action not found")
         action = actions[action_id_value]
+        if action.get("status") != "pending":
+            raise HTTPException(status_code=409, detail="Action is no longer pending")
         action["status"] = "approved"
         action["resolved_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         write_json(actions_path, actions)
@@ -460,6 +496,8 @@ async def reject_action(payload: ActionRequest, authorization: Optional[str] = H
         if not isinstance(actions, dict) or action_id_value not in actions:
             raise HTTPException(status_code=404, detail="Action not found")
         action = actions[action_id_value]
+        if action.get("status") != "pending":
+            raise HTTPException(status_code=409, detail="Action is no longer pending")
         action["status"] = "rejected"
         action["resolved_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         write_json(actions_path, actions)
