@@ -1,8 +1,6 @@
 import os
 import sys
 import msvcrt
-import ctypes
-import ctypes.wintypes
 import json
 import math
 import array
@@ -547,44 +545,9 @@ class NovaOrbitalCompanion(QWidget):
         self.clock.start(16)  # 60 FPS
 
     def _register_global_hotkey(self):
-        if os.environ.get("NOVA_ENABLE_GLOBAL_HOTKEY", "0").strip().lower() not in ("1", "true", "yes"):
-            return
-        win_dll = getattr(ctypes, "windll", None)
-        if win_dll is None:
-            return
-        try:
-            register_hot_key = win_dll.user32.RegisterHotKey
-            register_hot_key.argtypes = (
-                ctypes.wintypes.HWND,
-                ctypes.c_int,
-                ctypes.c_uint,
-                ctypes.c_uint,
-            )
-            register_hot_key.restype = ctypes.wintypes.BOOL
-            success = register_hot_key(
-                ctypes.wintypes.HWND(self._hotkey_hwnd),
-                9001,
-                0x0002 | 0x0001,
-                0x4E,
-            )
-            self._hotkey_registered = bool(success)
-        except (AttributeError, OSError):
-            self._hotkey_registered = False
-
-    def nativeEvent(self, eventType, message):
-        if not self._hotkey_registered:
-            return super().nativeEvent(eventType, message)
-        if eventType == b"windows_generic_MSG" and message is not None:
-            try:
-                addr = int(message)
-                msg = ctypes.wintypes.MSG.from_address(addr)
-                if msg.message == 0x0312 and msg.wParam == 9001:
-                    self._restore_full_window()
-                    self.toggle_capture(loopback=True)
-                    return True, 0
-            except (TypeError, ValueError, OSError):
-                pass
-        return super().nativeEvent(eventType, message)
+        # Native hotkey registration is disabled; it requires a process-safe Win32
+        # message pump and is not reliable in hosted Windows sessions.
+        self._hotkey_registered = False
 
     def _bake_head(self) -> QPixmap:
         pm = QPixmap(140, 145)
@@ -966,17 +929,6 @@ class NovaOrbitalCompanion(QWidget):
 
     def closeEvent(self, event):
         del event
-        if self._hotkey_registered:
-            try:
-                win_dll = getattr(ctypes, "windll", None)
-                if win_dll is not None:
-                    unregister_hot_key = win_dll.user32.UnregisterHotKey
-                    unregister_hot_key.argtypes = (ctypes.wintypes.HWND, ctypes.c_int)
-                    unregister_hot_key.restype = ctypes.wintypes.BOOL
-                    unregister_hot_key(ctypes.wintypes.HWND(self._hotkey_hwnd), 9001)
-            except (AttributeError, OSError):
-                pass
-            self._hotkey_registered = False
         self.capture.stop()
         self.link.shutdown()
         super().closeEvent(event)
