@@ -8,7 +8,6 @@ N.O.V.A. Agent OS is a local-first Windows personal assistant with a neural Hub,
 - Privacy-safe episodic memory
 - Personal vocabulary corrections and feedback scoring
 - Tasks, sentinel alerts, and P1/P2/P3 prioritization
-- UOL SLATE `.ics` imports and user-provided course notes
 - Engineering, code, and study assistance
 - Human approval for high-impact actions
 - Windows 11 holographic HUD
