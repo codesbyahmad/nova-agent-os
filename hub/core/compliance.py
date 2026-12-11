@@ -23,8 +23,10 @@ def redact_sensitive_info(text: str) -> str:
     redacted = OTP_PATTERN.sub("[REDACTED OTP]", text)
     redacted = BEARER_PATTERN.sub("Bearer [REDACTED]", redacted)
     redacted = PASSWORD_PATTERN.sub("[REDACTED CREDENTIAL]", redacted)
-    redacted = CARD_PATTERN.sub("[REDACTED CARD]", redacted)
+    # CNIC must run before CARD: a CNIC (5+7+1 digits) also matches the
+    # generic card-number pattern, so apply the more specific rule first.
     redacted = CNIC_PATTERN.sub("[REDACTED ID]", redacted)
+    redacted = CARD_PATTERN.sub("[REDACTED CARD]", redacted)
     return redacted
 
 

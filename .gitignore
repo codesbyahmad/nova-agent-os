@@ -19,3 +19,4 @@ logs/
 __pycache__/
 *.py[cod]
 .vscode/
+.pytest_cache/

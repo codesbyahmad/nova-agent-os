@@ -26,8 +26,13 @@ class NovaOverlayService : Service() {
     private var tempAudio: File? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
-    // Set HUB_BASE_URL and NOVA_ACCESS_TOKEN in local.properties/build config for deployment.
-    private val hubDecodeUrl = "https://nova-agent-hub.onrender.com/api/decode?response_format=json"
+    companion object {
+        // Base URL of the N.O.V.A. Neural Hub. Override for local deployments
+        // (e.g., set HUB_BASE_URL in local.properties or BuildConfig).
+        const val HUB_BASE_URL = "https://nova-agent-hub.onrender.com"
+    }
+
+    private val hubDecodeUrl: String = NovaOverlayService.HUB_BASE_URL + "/api/decode?response_format=json"
     private val accessToken: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null

@@ -17,17 +17,30 @@ N.O.V.A. Agent OS is a local-first Windows personal assistant with a neural Hub,
 ## Repository Layout
 
 ```text
+CLAUDE.md / AGENTS.md   — repository guide for AI coding agents
+startup_watchdog.py       — watchdog: starts Hub (hidden uvicorn) and HUD (pythonw)
+README.md
+tests/                    — pytest suite (test_hub_core.py etc.)
 hub/
   core/
-  main.py
+    brain.py              — Gemini inference (default model: gemini-3.5-flash-lite)
+    orchestrator.py       — audio pipeline
+    memory.py             — ChromaDB episodic store
+    learning.py           — adaptive learning (corrections/feedback)
+    compliance.py         — PII redaction / credential stripping
+    slate_sync.py         — SLATE deadlines/notes (ICS import)
+  main.py                 — FastAPI app + all API routes + WebSocket /ws/audio
   requirements.txt
   render.yaml
+  .env                    — GEMINI_API_KEY, GEMINI_MODEL, HUB_HOST/HUB_PORT, CHROMA_DIR, NOVA_ACCESS_TOKEN
 spoke_windows/
-  nova_hud.py
+  nova_hud.py             — PyQt6 HUD (270x270 robot); no Gemini/AI SDK imports
+  requirements.txt
 spoke_mobile/
   android/
   ios_shortcut_guide.md
-startup_watchdog.py
+runtime/                  — PID lock files (gitignored)
+logs/                     — rotating logs from watchdog + child processes (gitignored)
 ```
 
 ## Local Requirements
@@ -88,7 +101,7 @@ Permanent startup is managed by `startup_watchdog.py`, registered through the cu
 - The watchdog and Hub/HUD use local PID locks to prevent duplicate long-running processes.
 - Child process output is captured under `logs/` with rotating 2 MB log files.
 - The watchdog uses exponential restart backoff to avoid rapid crash loops.
-- Set `NOVA_ENABLE_GLOBAL_HOTKEY=1` to opt in to `Ctrl+Alt+N`; it is disabled by default for hosted/remote Windows sessions and is unregistered during clean HUD shutdown.
+- Global hotkey registration (`NOVA_ENABLE_GLOBAL_HOTKEY=1`, e.g. `Ctrl+Alt+N`) is not implemented; the env var is ignored and that method is a documented no-op. Hotkey-style commands (VOL+, VOL-, HOME) are exposed through the in-window orbital buttons, and `go_home` uses the Win+D hotkey via pyautogui.
 - Set `NOVA_ACCESS_TOKEN` to require Bearer authentication on protected and mutating API routes.
 - SLATE imports preserve ISO or floating-time timestamp semantics and include `last_synced_at` freshness metadata.
 

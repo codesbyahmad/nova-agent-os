@@ -5,14 +5,13 @@ import json
 import math
 import array
 import threading
-import socket
-import base64
-import struct
 import time
 import urllib.request
 from queue import Queue
 from typing import Optional
 from pathlib import Path
+
+from websockets.sync.client import connect as ws_connect
 
 from dotenv import load_dotenv
 
@@ -153,35 +152,15 @@ class HubLinkThread(QObject):
         if not self._alive:
             return
         try:
-            host_port = self.url.split("://", 1)[1].split("/", 1)[0]
-            host, separator, port_text = host_port.partition(":")
-            port = int(port_text) if separator else 80
-            path = "/" + self.url.split("://", 1)[1].split("/", 1)[1]
-            ws_socket = socket.create_connection((host, port), timeout=3)
-            key = base64.b64encode(os.urandom(16)).decode("ascii")
-            request = (
-                f"GET {path} HTTP/1.1\r\n"
-                f"Host: {host_port}\r\n"
-                "Upgrade: websocket\r\n"
-                "Connection: Upgrade\r\n"
-                f"Sec-WebSocket-Key: {key}\r\n"
-                "Sec-WebSocket-Version: 13\r\n\r\n"
-            ).encode("ascii")
-            ws_socket.sendall(request)
-            response = b""
-            while b"\r\n\r\n" not in response:
-                chunk = ws_socket.recv(4096)
-                if not chunk:
-                    raise ConnectionError("WebSocket handshake closed")
-                response += chunk
-            if b" 101 " not in response.split(b"\r\n", 1)[0]:
-                raise ConnectionError("WebSocket upgrade rejected")
-            ws_socket.settimeout(0.05)
-            self._ws = ws_socket
-            self._recv_buffer = bytearray()
+            # Use the standard websockets sync client for the RFC 6455
+            # handshake (the previous hand-rolled socket handshake is gone).
+            self._ws = ws_connect(self.url, open_timeout=3)
             self._connected = True
+            # Flush anything queued while disconnected.
             while not self._tx_queue.empty():
-                self._tx_queue.get_nowait()
+                item = self._tx_queue.get_nowait()
+                if item is not None:
+                    self._send_outgoing(item)
             self.link_status.emit(True, "NEURAL LINK ONLINE")
         except Exception:
             self._ws = None
@@ -196,6 +175,8 @@ class HubLinkThread(QObject):
             self._open()
             return
 
+        # Drain the outgoing queue: str items are JSON control messages
+        # (Text frames), bytes items are PCM frames (Binary frames).
         while True:
             try:
                 item = self._tx_queue.get_nowait()
@@ -204,18 +185,17 @@ class HubLinkThread(QObject):
             if item is None:
                 continue
             try:
-                self._send_frame(item)
+                self._send_outgoing(item)
             except Exception:
                 break
 
+        # Poll for at most one incoming message per tick (non-blocking).
         try:
-            chunk = self._ws.recv(4096)
-            if not chunk:
-                raise ConnectionError("WebSocket closed")
-            self._recv_buffer.extend(chunk)
-        except socket.timeout:
+            msg = self._ws.recv(timeout=0)
+        except TimeoutError:
             return
         except Exception:
+            # Connection closed or protocol error.
             self._connected = False
             try:
                 self._ws.close()
@@ -226,79 +206,31 @@ class HubLinkThread(QObject):
             self.state_update.emit("idle")
             return
 
-        self._process_frames()
-
-    def _send_frame(self, payload, opcode=None):
-        if isinstance(payload, str):
-            payload_bytes = payload.encode("utf-8")
-            opcode = opcode if opcode is not None else 0x1
-        else:
-            payload_bytes = bytes(payload)
-            opcode = opcode if opcode is not None else 0x2
-        mask = os.urandom(4)
-        length = len(payload_bytes)
-        if length < 126:
-            header = bytes((0x80 | opcode, 0x80 | length))
-        elif length < 65536:
-            header = bytes((0x80 | opcode, 0x80 | 126)) + struct.pack("!H", length)
-        else:
-            header = bytes((0x80 | opcode, 0x80 | 127)) + struct.pack("!Q", length)
-        masked = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload_bytes))
-        self._ws.sendall(header + mask + masked)
-
-    def _process_frames(self):
-        while len(self._recv_buffer) >= 2:
-            first = self._recv_buffer[0]
-            second = self._recv_buffer[1]
-            opcode = first & 0x0F
-            masked = bool(second & 0x80)
-            length = second & 0x7F
-            offset = 2
-            if length == 126:
-                if len(self._recv_buffer) < offset + 2:
-                    return
-                length = struct.unpack("!H", bytes(self._recv_buffer[offset:offset + 2]))[0]
-                offset += 2
-            elif length == 127:
-                if len(self._recv_buffer) < offset + 8:
-                    return
-                length = struct.unpack("!Q", bytes(self._recv_buffer[offset:offset + 8]))[0]
-                offset += 8
-            if masked:
-                if len(self._recv_buffer) < offset + 4:
-                    return
-                mask = bytes(self._recv_buffer[offset:offset + 4])
-                offset += 4
-            else:
-                mask = None
-            if len(self._recv_buffer) < offset + length:
+        if isinstance(msg, str):
+            try:
+                data = json.loads(msg)
+            except json.JSONDecodeError:
                 return
-            payload = bytes(self._recv_buffer[offset:offset + length])
-            del self._recv_buffer[:offset + length]
-            if masked and mask is not None:
-                payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
-            if opcode == 0x9:
-                self._send_frame(payload, opcode=0xA)
-            elif opcode == 0x8:
-                self._connected = False
-                self._ws.close()
-                self._ws = None
-                return
-            elif opcode == 0x1:
-                try:
-                    msg = json.loads(payload.decode("utf-8"))
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    continue
-                mtype = msg.get("type")
-                if mtype in ("connected", "state"):
-                    self.state_update.emit(msg.get("state", "idle"))
-                elif mtype == "result":
-                    self.telemetry_ready.emit(msg)
-                    cmd = msg.get("spoke_command", "none")
-                    if cmd and cmd != "none":
-                        self.command_trigger.emit(cmd)
-                elif mtype == "error":
-                    self.fault_alert.emit(msg.get("detail", "Hub Fault"))
+            self._handle_message(data)
+        # Binary frames from the Hub are ignored (the Hub sends JSON text only).
+
+    def _send_outgoing(self, item):
+        # websockets handles frame masking; str -> Text frame, bytes -> Binary frame.
+        self._ws.send(item)
+
+    def _handle_message(self, msg: dict):
+        if not isinstance(msg, dict):
+            return
+        mtype = msg.get("type")
+        if mtype in ("connected", "state"):
+            self.state_update.emit(msg.get("state", "idle"))
+        elif mtype == "result":
+            self.telemetry_ready.emit(msg)
+            cmd = msg.get("spoke_command", "none")
+            if cmd and cmd != "none":
+                self.command_trigger.emit(cmd)
+        elif mtype == "error":
+            self.fault_alert.emit(msg.get("detail", "Hub Fault"))
 
 
 # ---------------------------------------------------------------------------
@@ -519,8 +451,6 @@ class NovaOrbitalCompanion(QWidget):
         self._peek_active = False
         self._peek_base_position = self.pos()
         self._peek_target_position = QPoint(self.pos())
-        self._hotkey_registered = False
-        self._hotkey_hwnd = int(self.winId())
         self.setWindowOpacity(1.0)
 
         self.head_pm = self._bake_head()
@@ -545,9 +475,13 @@ class NovaOrbitalCompanion(QWidget):
         self.clock.start(16)  # 60 FPS
 
     def _register_global_hotkey(self):
-        # Native hotkey registration is disabled; it requires a process-safe Win32
-        # message pump and is not reliable in hosted Windows sessions.
-        self._hotkey_registered = False
+        # Global hotkey registration (NOVA_ENABLE_GLOBAL_HOTKEY=1, e.g.
+        # Ctrl+Alt+N) is not implemented. Native Win32 RegisterHotKey requires
+        # a process-safe message pump and is not reliable in hosted/remote
+        # Windows sessions. Hotkey-style commands are exposed through the
+        # in-window orbital buttons instead (VOL+, VOL-, HOME, PATROL, ...).
+        # This method is kept as an explicit, documented no-op.
+        return
 
     def _bake_head(self) -> QPixmap:
         pm = QPixmap(140, 145)
@@ -815,7 +749,7 @@ class NovaOrbitalCompanion(QWidget):
                 self.btn_mic.setText("STOP" if not loopback else "MIC")
                 src = "SYSTEM AUDIO" if loopback else "LIVE MICROPHONE"
                 self.card.present(
-                    f"Streaming 16kHz PCM from {src}...\nPress STOP or Ctrl+Alt+N to decode.",
+                    f"Streaming 16kHz PCM from {src}...\nPress STOP to decode.",
                     self.pos(),
                     f"ACTIVE CAPTURE // {src}",
                 )
