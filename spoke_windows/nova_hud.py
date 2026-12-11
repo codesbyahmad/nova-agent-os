@@ -50,6 +50,10 @@ MOD_CONTROL = 0x0004
 VK_N = 0x4E
 WH_GETMESSAGE = 13
 
+# Strong references to installed HOOKPROC callbacks (prevents GC from
+# collecting a live Win32 hook callback while the hook is installed).
+_HOTKEY_HOOK_CALLBACKS: set = set()
+
 hud_lock_handle = None
 
 
@@ -164,7 +168,8 @@ class HubLinkThread(QObject):
         try:
             # Use the standard websockets sync client for the RFC 6455
             # handshake (the previous hand-rolled socket handshake is gone).
-            self._ws = ws_connect(self.url, open_timeout=3)
+            # legacy=True keeps the connection open without a context manager.
+            self._ws = ws_connect(self.url, open_timeout=3, legacy=True)
             self._connected = True
             # Flush anything queued while disconnected.
             while not self._tx_queue.empty():
@@ -518,6 +523,9 @@ class NovaOrbitalCompanion(QWidget):
             return
         self._hotkey_hook_installed = True
         self._hotkey_hook_cb = hook_cb
+        # Strongly retain the callback so it cannot be garbage collected
+        # while the Win32 hook is installed.
+        _HOTKEY_HOOK_CALLBACKS.add(hook_cb)
 
     def _unregister_global_hotkey(self):
         if self._global_hotkey_id is not None:
@@ -532,7 +540,9 @@ class NovaOrbitalCompanion(QWidget):
             except Exception:
                 pass
             self._hotkey_hook_installed = False
-            self._hotkey_hook_cb = None
+            if self._hotkey_hook_cb is not None:
+                _HOTKEY_HOOK_CALLBACKS.discard(self._hotkey_hook_cb)
+                self._hotkey_hook_cb = None
 
     def _bake_head(self) -> QPixmap:
         pm = QPixmap(140, 145)

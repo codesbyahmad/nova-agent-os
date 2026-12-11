@@ -27,12 +27,20 @@ class NovaOverlayService : Service() {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     companion object {
-        // Base URL of the N.O.V.A. Neural Hub. Override for local deployments
-        // (e.g., set HUB_BASE_URL in local.properties or BuildConfig).
+        // Base URL of the N.O.V.A. Neural Hub. Used as the default when no
+        // override is set; can be overridden at runtime via SharedPreferences
+        // key "hub_base_url" in "nova_prefs".
         const val HUB_BASE_URL = "https://nova-agent-hub.onrender.com"
     }
 
-    private val hubDecodeUrl: String = NovaOverlayService.HUB_BASE_URL + "/api/decode?response_format=json"
+    private val hubBaseUrl: String
+        get() {
+            val prefs = getSharedPreferences("nova_prefs", Context.MODE_PRIVATE)
+            return prefs.getString("hub_base_url", NovaOverlayService.HUB_BASE_URL) ?: NovaOverlayService.HUB_BASE_URL
+        }
+
+    private val hubDecodeUrl: String
+        get() = hubBaseUrl + "/api/decode?response_format=json"
     private val accessToken: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
