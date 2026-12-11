@@ -4,6 +4,7 @@ import msvcrt
 import json
 import math
 import array
+import ctypes
 import threading
 import time
 import urllib.request
@@ -40,6 +41,15 @@ os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
 
 
 HUB_WS_URL = os.environ.get("NOVA_HUB_WS", "ws://127.0.0.1:8000/ws/audio?platform=windows")
+
+# Global hotkey (opt-in via NOVA_ENABLE_GLOBAL_HOTKEY=1)
+WM_HOTKEY = 0x0312
+HOTKEY_ID = 0xA100
+MOD_ALT = 0x0002
+MOD_CONTROL = 0x0004
+VK_N = 0x4E
+WH_GETMESSAGE = 13
+
 hud_lock_handle = None
 
 
@@ -451,6 +461,9 @@ class NovaOrbitalCompanion(QWidget):
         self._peek_active = False
         self._peek_base_position = self.pos()
         self._peek_target_position = QPoint(self.pos())
+        self._global_hotkey_id: Optional[int] = None
+        self._hotkey_hook_installed = False
+        self._hotkey_hook_cb = None
         self.setWindowOpacity(1.0)
 
         self.head_pm = self._bake_head()
@@ -475,13 +488,51 @@ class NovaOrbitalCompanion(QWidget):
         self.clock.start(16)  # 60 FPS
 
     def _register_global_hotkey(self):
-        # Global hotkey registration (NOVA_ENABLE_GLOBAL_HOTKEY=1, e.g.
-        # Ctrl+Alt+N) is not implemented. Native Win32 RegisterHotKey requires
-        # a process-safe message pump and is not reliable in hosted/remote
-        # Windows sessions. Hotkey-style commands are exposed through the
-        # in-window orbital buttons instead (VOL+, VOL-, HOME, PATROL, ...).
-        # This method is kept as an explicit, documented no-op.
-        return
+        # Opt-in global hotkey (Ctrl+Alt+N) via NOVA_ENABLE_GLOBAL_HOTKEY=1.
+        if os.environ.get("NOVA_ENABLE_GLOBAL_HOTKEY", "").strip() != "1":
+            return
+        try:
+            user32 = ctypes.windll.user32
+            if not user32.RegisterHotKey(self.winId(), HOTKEY_ID, MOD_ALT | MOD_CONTROL, VK_N):
+                # Registration failed; fall back safely (hotkey stays off).
+                return
+            self._global_hotkey_id = HOTKEY_ID
+            self._install_hotkey_hook()
+        except Exception:
+            self._global_hotkey_id = None
+            return
+
+    def _install_hotkey_hook(self):
+        from ctypes import CFUNCTYPE, c_int, c_uint, c_long
+
+        HookProcType = CFUNCTYPE(c_int, c_int, c_uint, c_long)
+
+        def hook(nCode, wParam, lParam):
+            if wParam == WM_HOTKEY:
+                # Ctrl+Alt+N pressed: restore the full window.
+                QTimer.singleShot(0, self._restore_full_window)
+            return 0
+
+        hook_cb = HookProcType(hook)
+        if not ctypes.windll.user32.SetWindowsHookExW(self.winId(), hook_cb, WH_GETMESSAGE, 0):
+            return
+        self._hotkey_hook_installed = True
+        self._hotkey_hook_cb = hook_cb
+
+    def _unregister_global_hotkey(self):
+        if self._global_hotkey_id is not None:
+            try:
+                ctypes.windll.user32.UnregisterHotKey(self.winId(), self._global_hotkey_id)
+            except Exception:
+                pass
+            self._global_hotkey_id = None
+        if self._hotkey_hook_installed:
+            try:
+                ctypes.windll.user32.UnregisterWindowsHookExW(self.winId(), self._hotkey_hook_cb, WH_GETMESSAGE)
+            except Exception:
+                pass
+            self._hotkey_hook_installed = False
+            self._hotkey_hook_cb = None
 
     def _bake_head(self) -> QPixmap:
         pm = QPixmap(140, 145)
@@ -865,6 +916,7 @@ class NovaOrbitalCompanion(QWidget):
         del event
         self.capture.stop()
         self.link.shutdown()
+        self._unregister_global_hotkey()
         super().closeEvent(event)
 
     def paintEvent(self, event):

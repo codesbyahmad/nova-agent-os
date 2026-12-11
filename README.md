@@ -101,7 +101,7 @@ Permanent startup is managed by `startup_watchdog.py`, registered through the cu
 - The watchdog and Hub/HUD use local PID locks to prevent duplicate long-running processes.
 - Child process output is captured under `logs/` with rotating 2 MB log files.
 - The watchdog uses exponential restart backoff to avoid rapid crash loops.
-- Global hotkey registration (`NOVA_ENABLE_GLOBAL_HOTKEY=1`, e.g. `Ctrl+Alt+N`) is not implemented; the env var is ignored and that method is a documented no-op. Hotkey-style commands (VOL+, VOL-, HOME) are exposed through the in-window orbital buttons, and `go_home` uses the Win+D hotkey via pyautogui.
+- Set `NOVA_ENABLE_GLOBAL_HOTKEY=1` to opt in to the `Ctrl+Alt+N` global hotkey (registered with Win32 `RegisterHotKey` and unregistered via `UnregisterHotKey` during clean HUD shutdown). It is disabled by default for hosted/remote Windows sessions. Hotkey-style commands (VOL+, VOL-, HOME) are also exposed through the in-window orbital buttons, and `go_home` uses the Win+D hotkey via pyautogui.
 - Set `NOVA_ACCESS_TOKEN` to require Bearer authentication on protected and mutating API routes.
 - SLATE imports preserve ISO or floating-time timestamp semantics and include `last_synced_at` freshness metadata.
 
