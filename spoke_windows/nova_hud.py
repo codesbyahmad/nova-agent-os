@@ -660,8 +660,18 @@ class NovaOrbitalCompanion(QWidget):
         with urllib.request.urlopen(request, timeout=15) as response:
             return json.loads(response.read().decode("utf-8"))
 
+    def _clamp_to_available_geometry(self, pos: QPoint) -> QPoint:
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return pos
+        geo = screen.availableGeometry()
+        x = max(geo.left(), min(pos.x(), geo.right() - self.width()))
+        y = max(geo.top(), min(pos.y(), geo.bottom() - self.height()))
+        return QPoint(x, y)
+
     def _restore_full_window(self) -> None:
         if self._peek_active:
+            self._peek_base_position = self._clamp_to_available_geometry(self._peek_base_position)
             self.move(self._peek_base_position)
             self._peek_active = False
         self.setWindowOpacity(1.0)
@@ -877,9 +887,9 @@ class NovaOrbitalCompanion(QWidget):
                 left_distance = abs(base.x() - geo.left())
                 right_distance = abs((base.x() + self.width()) - geo.right())
                 if left_distance <= right_distance:
-                    target_x = geo.left() - int(self.width() * 0.60)
+                    target_x = geo.left() - int(self.width() * 0.50)
                 else:
-                    target_x = geo.right() - int(self.width() * 0.40)
+                    target_x = geo.right() - int(self.width() * 0.50)
                 target_y = min(max(self.y(), geo.top()), geo.bottom() - self.height())
                 target = QPoint(target_x, target_y)
                 self._peek_target_position = target
@@ -888,8 +898,8 @@ class NovaOrbitalCompanion(QWidget):
                 if dx or dy:
                     self.move(self.x() + dx, self.y() + dy)
                 self._peek_active = True
-                current_opacity = self.windowOpacity()
-                self.setWindowOpacity(max(0.50, current_opacity - 0.025))
+                # Idle opacity ~0.62 (clearly visible but faded).
+                self.setWindowOpacity(0.62)
         elif not idle_conditions:
             self._restore_full_window()
 
@@ -913,6 +923,9 @@ class NovaOrbitalCompanion(QWidget):
             self._press_pt = event.globalPosition().toPoint()
 
     def mouseMoveEvent(self, event):
+        if self._peek_active or self.windowOpacity() < 1.0:
+            # Hovering the peeking part snaps the full robot back into view.
+            self._restore_full_window()
         if self.drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.move(event.globalPosition().toPoint() - self.drag_offset)
 
