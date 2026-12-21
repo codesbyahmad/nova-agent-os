@@ -1,0 +1,27 @@
+# Secrets & local environment
+.env
+hub/.env
+*.env.local
+
+# Persistent local databases & memory vaults
+nova_neural_vault.db
+nova_neural_vault.db-*
+nova_memory_db/
+hub/nova_memory_db/
+*.sqlite3
+*.db
+
+# Python bytecode, caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+venv/
+hub/venv/
+.venv/
+
+# Logs & OS clutter
+*.log
+.DS_Store
+Thumbs.db

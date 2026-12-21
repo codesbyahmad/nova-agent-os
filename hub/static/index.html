@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>N.O.V.A. AGENT OS v5.0 — HYPERION COMMAND DECK</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@500;600;700;800&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body data-state="idle">
+  <!-- Accessibility Visual Strobe Border (triggers on sirens/alarms/urgency >= 75) -->
+  <div id="hazard-strobe" class="hazard-strobe" aria-live="assertive">
+    <div class="hazard-banner">
+      <span class="hazard-pulse-dot"></span>
+      <span id="hazard-banner-text">ACOUSTIC ALERT DETECTED</span>
+      <button id="btn-dismiss-hazard" class="btn-mini">ACKNOWLEDGE</button>
+    </div>
+  </div>
+
+  <!-- High-Impact Command Policy Confirmation Banner -->
+  <div id="policy-confirm-banner" class="policy-confirm-banner hidden" role="alertdialog" aria-live="assertive">
+    <span class="policy-dot"></span>
+    <span id="policy-confirm-text">CONFIRM HIGH-IMPACT COMMAND</span>
+    <button id="btn-policy-approve" class="btn-mini btn-confirm">CONFIRM &amp; EXECUTE</button>
+    <button id="btn-policy-cancel" class="btn-mini btn-danger">CANCEL</button>
+  </div>
+
+  <!-- Background Tactical Grid & Ambient Glow -->
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-vignette" aria-hidden="true"></div>
+
+  <div class="os-shell">
+    <!-- TOP ORBITAL TELEMETRY BAR -->
+    <header class="top-bar">
+      <div class="brand-cluster">
+        <div class="brand-emblem">
+          <span class="emblem-ring"></span>
+          <span class="emblem-core"></span>
+        </div>
+        <div>
+          <div class="brand-title">N.O.V.A. <span class="brand-tag">OS v5.0 // HYPERION</span></div>
+          <div class="brand-sub">NEURAL OMNI-SENSORY ACCESSIBILITY ARCHITECTURE</div>
+        </div>
+      </div>
+
+      <div class="telemetry-strip">
+        <div class="tele-pill">
+          <span class="tele-label">CORE STATE</span>
+          <span id="hdr-state" class="tele-val state-badge">IDLE</span>
+        </div>
+        <div class="tele-pill">
+          <span class="tele-label">NEURAL MODEL</span>
+          <select id="model-selector" class="hud-select" title="Switch active Gemini neural engine">
+            <option value="gemini-3.5-flash-lite">FLASH-LITE 3.5 (ULTRA-FAST)</option>
+            <option value="gemini-4-hydrogen">GEMINI 4 HYDROGEN</option>
+            <option value="gemini-4-neon">GEMINI 4 NEON (TACTICAL)</option>
+            <option value="gemini-4-carbon">GEMINI 4 CARBON (MAX)</option>
+          </select>
+        </div>
+        <div class="tele-pill">
+          <span class="tele-label">LATENCY</span>
+          <span id="hdr-latency" class="tele-val mono">-- ms</span>
+        </div>
+        <div class="tele-pill">
+          <span class="tele-label">CPU / RAM</span>
+          <span id="hdr-sys" class="tele-val mono">--% / --%</span>
+        </div>
+        <div class="tele-pill">
+          <span class="tele-label">MESH NODES</span>
+          <span id="hdr-spokes" class="tele-val mono">1 ONLINE</span>
+        </div>
+      </div>
+
+      <div class="top-controls">
+        <button id="btn-large-text" class="icon-toggle" title="Toggle Large Accessibility Captions">
+          <span>Aa+</span>
+        </button>
+        <button id="btn-strobe-toggle" class="icon-toggle active" title="Toggle Visual Hazard Strobe">
+          <span>STROBE</span>
+        </button>
+        <button id="btn-sfx-toggle" class="icon-toggle active" title="Toggle Tactical UI Sound Chimes">
+          <span>SFX</span>
+        </button>
+        <div id="conn-indicator" class="conn-badge connecting">
+          <span class="conn-dot"></span>
+          <span id="conn-text">LINKING</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- MAIN COCKPIT WORKSPACE -->
+    <div class="workspace">
+      <!-- LEFT TACTICAL NAVIGATION RAIL -->
+      <nav class="nav-rail" aria-label="N.O.V.A. Modules">
+        <button class="nav-btn active" data-view="acoustic" title="Acoustic Radar & Live Captions [1]">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+          <span>ACOUSTIC</span>
+          <kbd>1</kbd>
+        </button>
+        <button class="nav-btn" data-view="vision" title="Optical Vision Cortex [2]">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>VISION</span>
+          <kbd>2</kbd>
+        </button>
+        <button class="nav-btn" data-view="memory" title="Neural Memory Constellation [3]">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="18" r="2.5"/><circle cx="19" cy="18" r="2.5"/><line x1="10.7" y1="7.2" x2="6.3" y2="15.8"/><line x1="13.3" y1="7.2" x2="17.7" y2="15.8"/><line x1="7.5" y1="18" x2="16.5" y2="18"/></svg>
+          <span>MEMORY</span>
+          <kbd>3</kbd>
+        </button>
+        <button class="nav-btn" data-view="terminal" title="N.O.V.A. Agent Terminal [4]">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>AGENT</span>
+          <kbd>4</kbd>
+        </button>
+        <button class="nav-btn" data-view="mesh" title="Spoke Mesh & Telemetry [5]">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M10 6.5h4M17.5 10v4M14 17.5h-4M6.5 14v-4"/></svg>
+          <span>MESH</span>
+          <kbd>5</kbd>
+        </button>
+
+        <div class="nav-spacer"></div>
+        <div class="nav-clock mono" id="hud-clock">00:00:00</div>
+      </nav>
+
+      <!-- CENTER OPERATIONAL STAGE -->
+      <main class="main-stage">
+
+        <!-- VIEW 1: ACOUSTIC RADAR & LIVE CAPTIONS -->
+        <section id="view-acoustic" class="deck-view active">
+          <div class="acoustic-grid">
+            <!-- Core Reactor + Controls Column -->
+            <div class="panel core-panel">
+              <div class="panel-head">
+                <span class="panel-title">QUANTUM ACOUSTIC CORE</span>
+                <span id="audio-db-readout" class="mono muted">-60 dB</span>
+              </div>
+
+              <div class="core-stage">
+                <canvas id="neural-core-canvas" width="380" height="380"></canvas>
+                <div class="core-overlay-status">
+                  <div id="core-mode-label" class="core-mode">STANDBY</div>
+                  <div id="core-sub-label" class="core-sub mono">READY FOR AUDIO STREAM</div>
+                </div>
+              </div>
+
+              <!-- Mic & Capture Controls -->
+              <div class="capture-controls">
+                <button id="btn-mic-toggle" class="btn-primary-glow">
+                  <span class="btn-dot"></span>
+                  <span id="mic-btn-label">ENGAGE NEURAL MIC</span>
+                </button>
+                <button id="btn-vad-toggle" class="btn-tactical" title="Hands-free continuous auto-VAD speech detection">
+                  AUTO-VAD: OFF
+                </button>
+                <label class="btn-tactical file-upload-btn" title="Upload WhatsApp voice note, WAV, MP3, OGG, or M4A">
+                  DECODE FILE
+                  <input type="file" id="audio-file-input" accept="audio/*,.ogg,.m4a,.wav,.mp3,.webm" hidden />
+                </label>
+              </div>
+
+              <!-- Audio Drop Zone + Urgency Gauge -->
+              <div id="audio-dropzone" class="dropzone">
+                <span>DROP VOICE NOTE / AUDIO CLIP HERE — OR PRESS <kbd>SPACE</kbd> TO LISTEN</span>
+              </div>
+
+              <div class="urgency-block">
+                <div class="urgency-header">
+                  <span class="micro-label">URGENCY & THREAT INDEX</span>
+                  <span id="urgency-value" class="mono">0 / 100</span>
+                </div>
+                <div class="urgency-track">
+                  <div id="urgency-bar" class="urgency-fill" style="width: 0%"></div>
+                </div>
+              </div>
+
+              <!-- Environmental Sound Event Radar -->
+              <div class="sound-radar-block">
+                <div class="micro-label">ENVIRONMENTAL ACOUSTIC RADAR</div>
+                <div id="sound-event-chips" class="chip-row">
+                  <span class="chip chip-muted">AWAITING ACOUSTIC SPECTRUM</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Bilingual Teleprompter + Two-Way Voice Synth -->
+            <div class="panel teleprompter-panel">
+              <div class="panel-head">
+                <span class="panel-title">LIVE ROMAN URDU TELEPROMPTER</span>
+                <div class="head-actions">
+                  <span id="speaker-badge" class="pill-tag">TONE: STANDBY</span>
+                  <span id="confidence-badge" class="pill-tag mono">CONF: --%</span>
+                  <button id="btn-copy-transcript" class="btn-mini">COPY</button>
+                </div>
+              </div>
+
+              <div id="live-transcript-box" class="teleprompter-hero">
+                <div class="placeholder-prompt">
+                  <div class="placeholder-title">N.O.V.A. HYPERION READY</div>
+                  <p>Engage Neural Mic, enable hands-free Auto-VAD, or drop any Urdu/English voice note to decode into instant Roman Urdu, Aasan Khulasa, acoustic hazard alerts, and one-tap spoken replies.</p>
+                </div>
+              </div>
+
+              <div id="english-translation-box" class="translation-strip hidden">
+                <span class="micro-label">ENGLISH MIRROR</span>
+                <div id="english-translation-text"></div>
+              </div>
+
+              <div class="intel-split">
+                <div class="intel-box">
+                  <div class="micro-label">AASAN KHULASA (KEY INTEL)</div>
+                  <ul id="khulasa-list" class="khulasa-list">
+                    <li class="muted">Decoded action bullets will appear here...</li>
+                  </ul>
+                </div>
+                <div class="intel-box">
+                  <div class="micro-label">EXTRACTED ENTITIES & LINKED MEMORY</div>
+                  <div id="entity-chips" class="chip-row">
+                    <span class="chip chip-muted">NO ENTITIES YET</span>
+                  </div>
+                  <div id="linked-memory-box" class="linked-memory hidden"></div>
+                </div>
+              </div>
+
+              <!-- Two-Way Voice Synth (Quick Replies + Custom Speak Bar) -->
+              <div class="voice-synth-dock">
+                <div class="voice-dock-head">
+                  <span class="micro-label">TWO-WAY VOICE SYNTHESIS (GEMINI 3.8 TTS)</span>
+                  <div class="voice-select-wrap">
+                    <select id="voice-selector" class="hud-select-sm" title="TTS Voice Persona">
+                      <option value="Kore">VOICE: KORE</option>
+                      <option value="Puck">VOICE: PUCK</option>
+                      <option value="Fenrir">VOICE: FENRIR</option>
+                      <option value="Aoede">VOICE: AOEDE</option>
+                      <option value="Charon">VOICE: CHARON</option>
+                      <option value="Zephyr">VOICE: ZEPHYR</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="quick-reply-chips" class="quick-reply-row">
+                  <button class="reply-chip" data-text="Ji bilkul, main samajh gaya hoon.">Ji bilkul, main samajh gaya hoon.</button>
+                  <button class="reply-chip" data-text="Ek minute ruk jayein, main abhi check karta hoon.">Ek minute ruk jayein, abhi check karta hoon.</button>
+                  <button class="reply-chip" data-text="Kya aap thora aahista aur clear bol sakte hain?">Thora aahista aur clear bol sakte hain?</button>
+                </div>
+                <form id="tts-form" class="speak-bar">
+                  <input id="tts-input" type="text" placeholder="Type Roman Urdu or English to speak aloud via N.O.V.A. Voice Synth..." autocomplete="off" />
+                  <button id="btn-speak" type="submit" class="btn-primary-sm">SPEAK ALOUD</button>
+                </form>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: OPTICAL VISION CORTEX -->
+        <section id="view-vision" class="deck-view">
+          <div class="vision-grid">
+            <div class="panel camera-panel">
+              <div class="panel-head">
+                <span class="panel-title">OPTICAL VISION CORTEX</span>
+                <div class="head-actions">
+                  <button id="btn-cam-toggle" class="btn-tactical">START CAMERA</button>
+                  <button id="btn-cam-scan" class="btn-primary-sm" disabled>SCAN FRAME</button>
+                  <button id="btn-cam-auto" class="btn-mini" disabled>AUTO: OFF</button>
+                  <label class="btn-mini file-upload-btn">
+                    UPLOAD IMAGE
+                    <input type="file" id="vision-file-input" accept="image/*" hidden />
+                  </label>
+                </div>
+              </div>
+
+              <div class="camera-viewport">
+                <video id="vision-video" autoplay playsinline muted></video>
+                <img id="vision-preview-img" class="hidden" alt="Uploaded visual scan target" />
+                <canvas id="vision-capture-canvas" class="hidden"></canvas>
+                <!-- Sci-Fi Tactical Reticle -->
+                <div class="reticle-overlay">
+                  <div class="reticle-corner tl"></div>
+                  <div class="reticle-corner tr"></div>
+                  <div class="reticle-corner bl"></div>
+                  <div class="reticle-corner br"></div>
+                  <div id="vision-scan-laser" class="scan-laser"></div>
+                  <div class="reticle-tag mono">OPTICAL SENSOR // STANDBY</div>
+                </div>
+              </div>
+
+              <div class="vision-prompt-bar">
+                <input id="vision-prompt-input" type="text" placeholder="Optional visual directive (e.g., 'Is bill ki total amount aur due date parho' or 'Saamne kya likha hai?')" />
+              </div>
+            </div>
+
+            <div class="panel vision-intel-panel">
+              <div class="panel-head">
+                <span class="panel-title">VISUAL TELEMETRY & OCR READOUT</span>
+                <span id="vision-latency" class="pill-tag mono">-- ms</span>
+              </div>
+
+              <div id="vision-summary-box" class="teleprompter-hero compact">
+                <div class="placeholder-prompt">
+                  <div class="placeholder-title">OPTICAL CORTEX STANDBY</div>
+                  <p>Activate live camera or upload any photo, receipt, medicine label, WhatsApp screenshot, or street sign for instant Roman Urdu explanation, OCR text extraction, and hazard scanning.</p>
+                </div>
+              </div>
+
+              <div class="intel-box">
+                <div class="box-head-inline">
+                  <span class="micro-label">EXTRACTED OCR TEXT</span>
+                  <button id="btn-copy-ocr" class="btn-mini">COPY OCR</button>
+                </div>
+                <pre id="vision-ocr-text" class="ocr-readout mono">No text scanned yet.</pre>
+              </div>
+
+              <div class="intel-box">
+                <div class="micro-label">DETECTED OBJECTS & VISUAL HAZARDS</div>
+                <div id="vision-hazards" class="chip-row"></div>
+                <div id="vision-objects" class="chip-row" style="margin-top:6px;">
+                  <span class="chip chip-muted">NO OBJECTS SCANNED</span>
+                </div>
+              </div>
+
+              <div class="intel-box">
+                <div class="micro-label">AASAN KHULASA</div>
+                <ul id="vision-khulasa" class="khulasa-list"></ul>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: NEURAL MEMORY CONSTELLATION -->
+        <section id="view-memory" class="deck-view">
+          <div class="memory-grid">
+            <div class="panel constellation-panel">
+              <div class="panel-head">
+                <span class="panel-title">NEURAL MEMORY CONSTELLATION</span>
+                <div class="head-actions">
+                  <button id="btn-refresh-graph" class="btn-mini">SYNC GRAPH</button>
+                  <a href="/api/memory/export" class="btn-mini" download>EXPORT VAULT</a>
+                </div>
+              </div>
+              <div class="constellation-stage">
+                <canvas id="constellation-canvas"></canvas>
+                <div id="graph-empty-hint" class="graph-hint hidden">
+                  No episodic memories stored yet. Decode audio, scan an image, or chat with N.O.V.A. to grow your constellation.
+                </div>
+              </div>
+              <div id="graph-inspector" class="graph-inspector hidden">
+                <div class="box-head-inline">
+                  <span id="inspector-title" class="micro-label">SELECTED MEMORY NODE</span>
+                  <div class="head-actions">
+                    <button id="btn-inspector-speak" class="btn-mini">SPEAK</button>
+                    <button id="btn-inspector-pin" class="btn-mini">PIN</button>
+                    <button id="btn-inspector-delete" class="btn-mini btn-danger">DELETE</button>
+                  </div>
+                </div>
+                <div id="inspector-body" class="inspector-body"></div>
+              </div>
+            </div>
+
+            <div class="panel memory-list-panel">
+              <div class="panel-head">
+                <span class="panel-title">EPISODIC MEMORY LOGS</span>
+                <span id="memory-count-badge" class="pill-tag mono">0 NODES</span>
+              </div>
+              <form id="memory-search-form" class="search-bar">
+                <input id="memory-search-input" type="text" placeholder="Semantic vector search across Roman Urdu & English memories..." />
+                <button type="submit" class="btn-primary-sm">SEARCH</button>
+                <button type="button" id="btn-memory-clear" class="btn-mini">ALL</button>
+              </form>
+              <div id="memory-feed" class="memory-feed"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: AGENT COMMAND TERMINAL -->
+        <section id="view-terminal" class="deck-view">
+          <div class="panel terminal-panel">
+            <div class="panel-head">
+              <span class="panel-title">N.O.V.A. AUTONOMOUS AGENT TERMINAL</span>
+              <div class="head-actions">
+                <span id="terminal-context-badge" class="pill-tag mono">MEMORY-GROUNDED</span>
+                <button id="btn-clear-chat" class="btn-mini">RESET SESSION</button>
+              </div>
+            </div>
+
+            <div id="chat-stream" class="chat-stream">
+              <div class="chat-msg assistant">
+                <div class="chat-meta mono">N.O.V.A. HYPERION // SYSTEM ONLINE</div>
+                <div class="chat-bubble">Salam! Main N.O.V.A. v5.0 hoon. Aap mujh se apni pichli recordings, missions, ya kisi bhi maslay ke baray mein Roman Urdu ya English mein pooch sakte hain. Command dein!</div>
+              </div>
+            </div>
+
+            <div class="terminal-presets">
+              <button class="preset-chip" data-prompt="Meri recent recordings aur active missions ka crisp summary do.">Summarize Recent Intel</button>
+              <button class="preset-chip" data-prompt="Kya aaj koi urgent deadline, bill, ya important amount discuss hua hai?">Check Urgent Deadlines</button>
+              <button class="preset-chip" data-prompt="Mujhe ek polite Roman Urdu message draft kar do jo main WhatsApp pe bhej sakoon.">Draft Roman Urdu Reply</button>
+            </div>
+
+            <form id="chat-form" class="terminal-input-bar">
+              <span class="prompt-glyph mono">&gt;_</span>
+              <input id="chat-input" type="text" placeholder="Enter command or query for N.O.V.A. Neural Agent..." autocomplete="off" />
+              <button id="btn-chat-send" type="submit" class="btn-primary-sm">TRANSMIT</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- VIEW 5: MULTI-SPOKE MESH & SYSTEM TELEMETRY -->
+        <section id="view-mesh" class="deck-view">
+          <div class="mesh-grid">
+            <div class="panel">
+              <div class="panel-head">
+                <span class="panel-title">CONNECTED SPOKE MESH TOPOLOGY</span>
+                <span id="mesh-node-count" class="pill-tag mono">0 ACTIVE</span>
+              </div>
+              <div id="spoke-list" class="spoke-list"></div>
+
+              <div class="dispatch-section">
+                <div class="micro-label">REMOTE OS SPOKE COMMAND DISPATCH</div>
+                <div class="dispatch-grid">
+                  <button class="btn-tactical dispatch-btn" data-cmd="volume_up">VOL +</button>
+                  <button class="btn-tactical dispatch-btn" data-cmd="volume_down">VOL -</button>
+                  <button class="btn-tactical dispatch-btn" data-cmd="mute">MUTE</button>
+                  <button class="btn-tactical dispatch-btn" data-cmd="play_pause">PLAY / PAUSE</button>
+                  <button class="btn-tactical dispatch-btn" data-cmd="go_home">DESKTOP HOME</button>
+                  <button class="btn-tactical dispatch-btn btn-warn" data-cmd="flash_alert">TEST VISUAL STROBE</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <span class="panel-title">HOST & NEURAL TELEMETRY</span>
+                <span id="host-os-badge" class="pill-tag mono">WINDOWS HUB</span>
+              </div>
+              <div class="metric-cards">
+                <div class="metric-card">
+                  <span class="micro-label">HOST CPU</span>
+                  <div id="stat-cpu" class="metric-big mono">--%</div>
+                </div>
+                <div class="metric-card">
+                  <span class="micro-label">SYSTEM RAM</span>
+                  <div id="stat-ram" class="metric-big mono">--%</div>
+                </div>
+                <div class="metric-card">
+                  <span class="micro-label">AUDIO DECODES</span>
+                  <div id="stat-decodes" class="metric-big mono">0</div>
+                </div>
+                <div class="metric-card">
+                  <span class="micro-label">VISION SCANS</span>
+                  <div id="stat-vision" class="metric-big mono">0</div>
+                </div>
+                <div class="metric-card">
+                  <span class="micro-label">AVG LATENCY</span>
+                  <div id="stat-avg-lat" class="metric-big mono">-- ms</div>
+                </div>
+                <div class="metric-card">
+                  <span class="micro-label">MEMORY ENGINE</span>
+                  <div id="stat-mem-engine" class="metric-small mono">--</div>
+                </div>
+              </div>
+
+              <div class="sparkline-wrap">
+                <div class="micro-label">NEURAL INFERENCE LATENCY STREAM (MS)</div>
+                <canvas id="latency-sparkline" width="460" height="110"></canvas>
+              </div>
+            </div>
+          </div>
+        </section>
+
+      </main>
+
+      <!-- RIGHT TACTICAL INTEL SIDEBAR (MISSIONS + LIVE FEED) -->
+      <aside class="right-rail">
+        <div class="panel missions-panel">
+          <div class="panel-head">
+            <span class="panel-title">TACTICAL MISSIONS</span>
+            <span id="mission-active-count" class="pill-tag mono">0</span>
+          </div>
+          <form id="mission-add-form" class="mission-add">
+            <input id="mission-title-input" type="text" placeholder="Add quick mission / reminder..." autocomplete="off" />
+            <select id="mission-priority-input" class="hud-select-xs">
+              <option value="medium">MED</option>
+              <option value="high">HIGH</option>
+              <option value="critical">CRIT</option>
+              <option value="low">LOW</option>
+            </select>
+            <button type="submit" class="btn-mini">+</button>
+          </form>
+          <div id="mission-list" class="mission-list"></div>
+        </div>
+
+        <div class="panel events-panel">
+          <div class="panel-head">
+            <span class="panel-title">NEURAL EVENT STREAM</span>
+            <span class="mono muted" style="font-size:10px;">LIVE BUS</span>
+          </div>
+          <div id="event-log" class="event-log mono"></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="hud-toast" class="hud-toast hidden"></div>
+
+  <script src="/static/core_canvas.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
