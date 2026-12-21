@@ -236,7 +236,7 @@ def test_hud_peek_restore_and_patrol_toggle(hud):
 def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, hud_mod, qapp, monkeypatch):
     from PyQt6.QtCore import QPoint
 
-    # Awake initially: header, footer, all 10 buttons, and orb are visible at full opacity.
+    # Awake initially: header, footer, all 10 buttons, and orb are visible at full 1.00 opacity.
     assert hud._sleeping is False
     assert hud.windowOpacity() == 1.0
     assert hud.orb.isVisible() is True
@@ -248,27 +248,30 @@ def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, hud_mod, qapp, monkey
     assert hud.mask().contains(btn_center) is True
     assert hud.mask().contains(orb_center) is True
 
-    # Idle dim/hide mode: robot and all controls stay visible in layout (never collapsed), faded/dimmed.
-    monkeypatch.setenv("NOVA_HUD_IDLE_HIDE", "0")
+    # Idle hide mode (default): ONLY the 10 buttons & header/footer hide; robot stays visible at crisp 1.00 opacity!
+    monkeypatch.delenv("NOVA_HUD_IDLE_HIDE", raising=False)
     hud._enter_sleep_mode()
     qapp.processEvents()
     assert hud._sleeping is True
-    assert hud.windowOpacity() == pytest.approx(hud_mod.IDLE_DIM_OPACITY, abs=0.01)
+    assert hud.windowOpacity() == 1.0
     assert hud.orb.isVisible() is True
-    assert hud.title_lbl.isVisible() is True
-    assert hud.status_lbl.isVisible() is True
-    assert hud.footer_lbl.isVisible() is True
+    assert hud.title_lbl.isVisible() is False
+    assert hud.status_lbl.isVisible() is False
+    assert hud.footer_lbl.isVisible() is False
     for _, attr, _ in hud._button_specs:
-        assert getattr(hud, attr).isVisible() is True, attr
+        assert getattr(hud, attr).isVisible() is False, attr
     assert hud.mask().contains(orb_center) is True
-    assert hud.mask().contains(btn_center) is True
+    assert hud.mask().contains(btn_center) is False
 
-    # Wake on hover/hazard alert: crisp full opacity restored (reset debounce in unit test).
+    # Wake on hover/hazard alert: all buttons + chrome reappear at full 1.00 opacity.
     hud._last_state_toggle = 0.0
     hud.on_fault("Acoustic hazard detected")
     qapp.processEvents()
     assert hud._sleeping is False
     assert hud.windowOpacity() == 1.0
+    assert hud.title_lbl.isVisible() is True
+    for _, attr, _ in hud._button_specs:
+        assert getattr(hud, attr).isVisible() is True, attr
     assert hud.mask().contains(btn_center) is True
 
 
@@ -279,14 +282,15 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud._dock_to_screen()
     base = hud.pos()
 
-    # Defaults: NOVA_HUD_EDGE_PEEK=1 (bounded strictly inside availableGeometry) & NOVA_HUD_IDLE_HIDE=1 (0.04 fade).
+    # Defaults: NOVA_HUD_EDGE_PEEK=1 & NOVA_HUD_IDLE_HIDE=1 -> robot playfully peeks at screen edge with icons hidden.
     monkeypatch.delenv("NOVA_HUD_EDGE_PEEK", raising=False)
     monkeypatch.delenv("NOVA_HUD_IDLE_HIDE", raising=False)
     assert hud._edge_peek_enabled() is True
     assert hud._idle_hide_enabled() is True
-    target = hud._compute_edge_peek_target(geo)
-    assert target.x() >= geo.left()
-    assert target.x() + hud.width() <= geo.right() + 1
+    target = hud._compute_edge_peek_target(geo, sway_px=12)
+    orb_screen_left = target.x() + hud.orb.x()
+    orb_visible_on_right = (geo.right() + 1) - orb_screen_left
+    assert orb_visible_on_right >= hud_mod.PEEK_VISIBLE_WIDTH  # Robot face stays visible on-screen
     assert target.y() >= geo.top() and target.y() + hud.height() <= geo.bottom() + 1
 
     # On live non-offscreen desktop, clearMask() avoids 250% DPI QRegion clipping.
@@ -297,12 +301,13 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud._apply_mask()
     assert hud.mask().isEmpty() is False
 
-    # Short debounce blocks instant same-tick bounce, then wake restores exact base position + 1.00 opacity.
+    # Short debounce blocks instant same-tick bounce, then wake restores base pos, buttons, and 1.00 opacity.
     hud._last_state_toggle = 0.0
     hud._enter_sleep_mode()
     assert hud._sleeping is True
-    assert hud.windowOpacity() == pytest.approx(hud_mod.IDLE_HIDE_OPACITY, abs=0.01)
-    assert hud._peek_target_position == target
+    assert hud.windowOpacity() == 1.0
+    assert hud.orb.isVisible() is True
+    assert hud.btn_sys.isVisible() is False
     hud._move_clamped(target)
     hud._wake_controls()
     assert hud._sleeping is True
@@ -312,14 +317,15 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     assert hud._sleeping is False
     assert hud.pos() == base
     assert hud.windowOpacity() == 1.0
+    assert hud.btn_sys.isVisible() is True
 
-    # Opt-out NOVA_HUD_EDGE_PEEK=0 locks dock position; NOVA_HUD_IDLE_HIDE=0 uses soft dim.
+    # Opt-out NOVA_HUD_EDGE_PEEK=0 locks dock pos; NOVA_HUD_IDLE_HIDE=0 keeps buttons visible.
     monkeypatch.setenv("NOVA_HUD_EDGE_PEEK", "0")
     monkeypatch.setenv("NOVA_HUD_IDLE_HIDE", "0")
     hud._last_state_toggle = 0.0
     hud._enter_sleep_mode()
     assert hud._peek_target_position == base
-    assert hud.windowOpacity() == pytest.approx(hud_mod.IDLE_DIM_OPACITY, abs=0.01)
+    assert hud.btn_sys.isVisible() is True
     assert geo.contains(hud.frameGeometry().topLeft()) and geo.contains(hud.frameGeometry().bottomRight())
     hud._last_state_toggle = 0.0
     hud._wake_controls()
