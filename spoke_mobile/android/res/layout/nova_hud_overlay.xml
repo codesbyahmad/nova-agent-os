@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="8dp"
+    android:background="#E60B1421">
+
+    <ImageView
+        android:id="@+id/novaOrb"
+        android:layout_width="72dp"
+        android:layout_height="72dp"
+        android:contentDescription="N.O.V.A. orb"
+        android:src="@android:drawable/presence_online" />
+
+    <LinearLayout
+        android:id="@+id/orbitalMenu"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <Button
+            android:id="@+id/btnCapture"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+                android:textSize="14sp"
+            android:textColor="#F8FAFC"
+            android:textAllCaps="false"
+            android:text="MIC" />
+
+        <Button
+            android:id="@+id/btnVolUp"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="14sp"
+            android:textColor="#F8FAFC"
+            android:textAllCaps="false"
+            android:text="VOL+" />
+
+        <Button
+            android:id="@+id/btnVolDn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="14sp"
+            android:textColor="#F8FAFC"
+            android:textAllCaps="false"
+            android:text="VOL-" />
+
+        <Button
+            android:id="@+id/btnHome"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:textSize="14sp"
+            android:textColor="#F8FAFC"
+            android:textAllCaps="false"
+            android:text="HOME" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvTelemetry"
+        android:layout_width="260dp"
+        android:layout_height="wrap_content"
+        android:padding="8dp"
+        android:textColor="#F1F5F9"
+        android:textSize="16sp"
+        android:visibility="gone" />
+</LinearLayout>
