@@ -133,10 +133,11 @@ PANEL_RADIUS = 14
 CARD_WIDTH = 420
 CARD_HEIGHT = 280
 DOCK_MARGIN = 16
-PEEK_IDLE_SECONDS = 4.0
-PEEK_VISIBLE_WIDTH = 96  # Keeps tilted 135-deg head AND chest green power LED clickable inside screen
+PEEK_IDLE_SECONDS = 8.0
+PEEK_VISIBLE_WIDTH = 106  # Keeps tilted 135-deg head AND chest green power LED well inside screen
 PEEK_INCLINE_DEG = 40.0  # -40 deg tilt on right edge = 135-deg incline leaning toward user
-CHEST_LED_HIT_RADIUS = 16.0  # Logical px hit radius around chest Neural Link LED
+CHEST_LED_HIT_RADIUS = 22.0  # Comfortable chest shield hit radius around the green Neural Link LED
+TAP_SLOP_PX = 10  # Ignore tiny trackpad jitter when tapping the green chest light
 IDLE_DIM_OPACITY = 1.0  # Robot stays crisp 1.00 opacity; buttons/icons hide instead
 IDLE_HIDE_OPACITY = 1.0
 SLEEP_DEBOUNCE_SECONDS = 0.20  # Short hysteresis so hide/peek triggers promptly without bounce
@@ -1971,6 +1972,8 @@ class NovaOrbitalCompanion(QWidget):
             y = geo.top() + DOCK_MARGIN
         else:
             y = geo.bottom() - self.height() - DOCK_MARGIN + 1
+        x = max(geo.left() + DOCK_MARGIN, min(x, geo.right() - self.width() - DOCK_MARGIN + 1))
+        y = max(geo.top() + DOCK_MARGIN, min(y, geo.bottom() - self.height() - DOCK_MARGIN + 1))
         snapped = self._clamp_to_available_geometry(QPoint(x, y), screen)
         self._move_clamped(snapped)
         self._peek_base_position = QPoint(snapped)
@@ -2760,9 +2763,13 @@ class NovaOrbitalCompanion(QWidget):
     def _on_single_click(self) -> None:
         if self._double_click_drag or self.drag_offset is not None:
             return
-        if (self._sleeping or self._peek_active) and self._is_chest_led_hit(self._press_local):
-            self._last_state_toggle = 0.0
+        if not self._is_chest_led_hit(self._press_local):
+            return
+        self._last_state_toggle = 0.0
+        if self._sleeping or self._peek_active:
             self._restore_full_window()
+        else:
+            self._enter_sleep_mode()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -2782,8 +2789,10 @@ class NovaOrbitalCompanion(QWidget):
 
     def mouseMoveEvent(self, event):
         if self.drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            if (event.globalPosition().toPoint() - self._press_pt).manhattanLength() >= 6:
-                self._single_click_timer.stop()
+            moved = (event.globalPosition().toPoint() - self._press_pt).manhattanLength()
+            if moved <= TAP_SLOP_PX:
+                return
+            self._single_click_timer.stop()
             target = self._clamp_to_available_geometry(event.globalPosition().toPoint() - self.drag_offset)
             self._move_clamped(target)
 
@@ -2795,14 +2804,15 @@ class NovaOrbitalCompanion(QWidget):
             self._double_click_drag = False
             if was_double:
                 self._single_click_timer.stop()
-                if moved >= 6:
+                if moved > TAP_SLOP_PX:
                     self._snap_to_nearest_edge()
                     if self._sleeping:
                         self._idle_started = time.monotonic()
-            elif moved < 6:
-                # Only single-clicking the chest green light opens the icons!
-                if (self._sleeping or self._peek_active) and self._is_chest_led_hit(event.position()):
-                    self._press_local = QPointF(event.position())
+            elif moved <= TAP_SLOP_PX:
+                # Single-clicking the chest green light toggles the capsule icons cleanly.
+                if self._is_chest_led_hit(self._press_local) or self._is_chest_led_hit(event.position()):
+                    if self._is_chest_led_hit(event.position()):
+                        self._press_local = QPointF(event.position())
                     self._single_click_timer.start()
             else:
                 self._single_click_timer.stop()

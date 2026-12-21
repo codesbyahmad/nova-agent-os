@@ -361,6 +361,19 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     assert hud.windowOpacity() == 1.0
     assert hud.btn_sys.isVisible() is True
 
+    # Single click on chest green light again cleanly closes icons back into 135-deg edge peek!
+    open_led = hud._chest_led_center_in_hud()
+    op_press = QMouseEvent(QMouseEvent.Type.MouseButtonPress, open_led, hud.mapToGlobal(open_led), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    op_rel = QMouseEvent(QMouseEvent.Type.MouseButtonRelease, open_led, hud.mapToGlobal(open_led), Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    hud.mousePressEvent(op_press)
+    hud.mouseReleaseEvent(op_rel)
+    time.sleep(0.28)
+    qapp.processEvents()
+    assert hud._sleeping is True
+    assert hud.btn_sys.isVisible() is False
+    hud._last_state_toggle = 0.0
+    hud._wake_controls()
+
     # Opt-out NOVA_HUD_EDGE_PEEK=0 locks dock pos; NOVA_HUD_IDLE_HIDE=0 keeps buttons visible.
     monkeypatch.setenv("NOVA_HUD_EDGE_PEEK", "0")
     monkeypatch.setenv("NOVA_HUD_IDLE_HIDE", "0")
