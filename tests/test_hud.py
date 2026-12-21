@@ -278,16 +278,25 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud._dock_to_screen()
     base = hud.pos()
 
-    # Edge-peek enabled: slides noticeably toward nearest edge while keeping >= PEEK_VISIBLE_WIDTH on-screen.
+    # Default (NOVA_HUD_EDGE_PEEK unset / 0): parked inside dock, zero sliding, gentle dim.
+    monkeypatch.delenv("NOVA_HUD_EDGE_PEEK", raising=False)
+    monkeypatch.delenv("NOVA_HUD_IDLE_HIDE", raising=False)
+    assert hud._edge_peek_enabled() is False
+    hud._last_state_toggle = 0.0
+    hud._enter_sleep_mode()
+    assert hud._peek_target_position == base
+    assert hud.windowOpacity() == pytest.approx(hud_mod.IDLE_DIM_OPACITY, abs=0.01)
+    hud._last_state_toggle = 0.0
+    hud._wake_controls()
+
+    # Opt-in edge-peek (NOVA_HUD_EDGE_PEEK=1): strictly inside availableGeometry() (zero half-cut slicing).
     monkeypatch.setenv("NOVA_HUD_EDGE_PEEK", "1")
     target = hud._compute_edge_peek_target(geo)
-    visible_on_right = (geo.right() + 1) - target.x()
-    assert visible_on_right >= hud_mod.PEEK_VISIBLE_WIDTH
-    assert target.x() - base.x() >= 60  # noticeable tuck toward edge beyond DOCK_MARGIN
-    assert target.x() >= geo.left() - (hud.width() - hud_mod.PEEK_VISIBLE_WIDTH)
+    assert target.x() >= geo.left()
+    assert target.x() + hud.width() <= geo.right() + 1
     assert target.y() >= geo.top() and target.y() + hud.height() <= geo.bottom() + 1
 
-    # On live non-offscreen desktop with edge-peek enabled, clearMask() avoids 250% DPI QRegion clipping.
+    # On live non-offscreen desktop, clearMask() avoids 250% DPI QRegion clipping.
     monkeypatch.setattr(hud, "_platform_is_offscreen", lambda: False)
     hud._apply_mask()
     assert hud.mask().isEmpty() is True
@@ -303,20 +312,25 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud._wake_controls()
     assert hud._sleeping is True
 
-    # Once debounce window passes, wake restores exact base position and 1.0 opacity.
+    # Once debounce window passes, wake restores exact base position and 1.00 opacity.
     hud._last_state_toggle = 0.0
     hud._wake_controls()
     assert hud._sleeping is False
     assert hud.pos() == base
     assert hud.windowOpacity() == 1.0
 
-    # Opt-out disables sliding while keeping soft dim.
+    # NOVA_HUD_IDLE_HIDE=1 cleanly fades without clipping, then wakes to 1.00 + full geometry.
     monkeypatch.setenv("NOVA_HUD_EDGE_PEEK", "0")
+    monkeypatch.setenv("NOVA_HUD_IDLE_HIDE", "1")
     hud._last_state_toggle = 0.0
     hud._enter_sleep_mode()
-    assert hud._peek_target_position == base
+    assert hud.windowOpacity() == pytest.approx(hud_mod.IDLE_HIDE_OPACITY, abs=0.01)
+    assert hud.pos() == base
+    assert geo.contains(hud.frameGeometry().topLeft()) and geo.contains(hud.frameGeometry().bottomRight())
     hud._last_state_toggle = 0.0
     hud._wake_controls()
+    assert hud.windowOpacity() == 1.0
+    assert hud.pos() == base
 
 
 def test_hud_crash_logger_writes_runtime_log(hud_mod, tmp_path, monkeypatch):

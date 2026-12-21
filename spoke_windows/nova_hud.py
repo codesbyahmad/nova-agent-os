@@ -134,7 +134,9 @@ CARD_WIDTH = 420
 CARD_HEIGHT = 280
 DOCK_MARGIN = 16
 PEEK_IDLE_SECONDS = 5.0
-PEEK_VISIBLE_WIDTH = 204  # Clickable strip kept inside availableGeometry() (left col + full 124px robot)
+PEEK_VISIBLE_WIDTH = HUD_WIDTH  # Zero half-cut parking: full robot + capsules stay inside availableGeometry()
+IDLE_DIM_OPACITY = 0.86
+IDLE_HIDE_OPACITY = 0.12  # Used when NOVA_HUD_IDLE_HIDE=1
 SLEEP_DEBOUNCE_SECONDS = 0.85  # Hysteresis to prevent rapid idle/wake bouncing
 APPROVAL_TIMEOUT_SECONDS = 30.0
 
@@ -1503,12 +1505,13 @@ class NovaOrbitalCompanion(QWidget):
     def _apply_mask(self):
         """Composite click-through mask covering only floating robot, buttons, and pills.
 
-        On Windows live desktops (e.g. 250% DPI) with edge-peek enabled, Qt's layered
+        On live non-offscreen Windows desktops (e.g. 250% DPI), layered
         WA_TranslucentBackground already handles per-pixel alpha transparency and
         click-through without GDI QRegion fractional-DPI border clipping.
         """
         disable_mask = os.environ.get("NOVA_HUD_DISABLE_MASK", "").strip() == "1"
-        if disable_mask or (not self._platform_is_offscreen() and self._edge_peek_enabled()):
+        enable_live_mask = os.environ.get("NOVA_HUD_ENABLE_MASK", "").strip() == "1"
+        if disable_mask or (not self._platform_is_offscreen() and not enable_live_mask):
             self.clearMask()
             return
         region = QRegion()
@@ -1570,26 +1573,27 @@ class NovaOrbitalCompanion(QWidget):
         self._apply_mask()
 
     def _edge_peek_enabled(self) -> bool:
-        return os.environ.get("NOVA_HUD_EDGE_PEEK", "1").strip() != "0"
+        return os.environ.get("NOVA_HUD_EDGE_PEEK", "0").strip() == "1"
+
+    def _idle_hide_enabled(self) -> bool:
+        return os.environ.get("NOVA_HUD_IDLE_HIDE", "0").strip() == "1"
 
     def _compute_edge_peek_target(self, geo) -> QPoint:
-        """Slide noticeably toward nearest horizontal edge while keeping PEEK_VISIBLE_WIDTH clickable on-screen."""
+        """Clamp peek strictly inside availableGeometry() with zero half-cut parking."""
         base = self._clamp_to_available_geometry(
             self._peek_base_position if not self._peek_base_position.isNull() else self.pos()
         )
-        visible_strip = min(self.width(), max(140, PEEK_VISIBLE_WIDTH))
-        max_overhang = max(0, self.width() - visible_strip)
         left_dist = abs(base.x() - geo.left())
         right_dist = abs((base.x() + self.width()) - (geo.right() + 1))
         if left_dist <= right_dist:
-            target_x = geo.left() - max_overhang
+            target_x = geo.left()
         else:
-            target_x = geo.right() + 1 - visible_strip
+            target_x = geo.right() - self.width() + 1
         target_y = max(geo.top(), min(base.y(), geo.bottom() - self.height() + 1))
         return QPoint(target_x, target_y)
 
     def _enter_sleep_mode(self) -> None:
-        """Opacity-only gentle idle dim + bounded edge-peek (never hides or clips controls)."""
+        """Idle dim/fade (and optional full-frame edge tuck), never slicing the robot."""
         if self._sleeping:
             return
         now = time.monotonic()
@@ -1600,7 +1604,8 @@ class NovaOrbitalCompanion(QWidget):
         self._peek_base_position = self._clamp_to_available_geometry(self.pos(), screen)
         self._sleeping = True
         self._peek_active = True
-        self.setWindowOpacity(0.86)
+        target_opacity = IDLE_HIDE_OPACITY if self._idle_hide_enabled() else IDLE_DIM_OPACITY
+        self.setWindowOpacity(target_opacity)
         if self._edge_peek_enabled() and screen is not None:
             self._peek_target_position = self._compute_edge_peek_target(screen.availableGeometry())
         else:
@@ -1608,7 +1613,8 @@ class NovaOrbitalCompanion(QWidget):
         _log_hud_debug(
             f"EDGE_PEEK_ENTER pid={os.getpid()} base=({self._peek_base_position.x()},{self._peek_base_position.y()}) "
             f"target=({self._peek_target_position.x()},{self._peek_target_position.y()}) "
-            f"edge_peek={self._edge_peek_enabled()} opacity={self.windowOpacity():.2f}"
+            f"edge_peek={self._edge_peek_enabled()} idle_hide={self._idle_hide_enabled()} "
+            f"opacity={self.windowOpacity():.2f}"
         )
         self._sync_clock_state()
         self.orb.update()
