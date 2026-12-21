@@ -287,10 +287,10 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     monkeypatch.delenv("NOVA_HUD_IDLE_HIDE", raising=False)
     assert hud._edge_peek_enabled() is True
     assert hud._idle_hide_enabled() is True
-    target = hud._compute_edge_peek_target(geo, sway_px=12)
+    target = hud._compute_edge_peek_target(geo, sway_px=6)
     orb_screen_left = target.x() + hud.orb.x()
     orb_visible_on_right = (geo.right() + 1) - orb_screen_left
-    assert orb_visible_on_right >= hud_mod.PEEK_VISIBLE_WIDTH  # Robot face stays visible on-screen
+    assert 60 <= orb_visible_on_right <= hud_mod.PEEK_VISIBLE_WIDTH  # Deep tuck leaving tilted head on-screen
     assert target.y() >= geo.top() and target.y() + hud.height() <= geo.bottom() + 1
 
     # On live non-offscreen desktop, clearMask() avoids 250% DPI QRegion clipping.
@@ -301,13 +301,14 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud._apply_mask()
     assert hud.mask().isEmpty() is False
 
-    # Short debounce blocks instant same-tick bounce, then wake restores base pos, buttons, and 1.00 opacity.
+    # Short debounce blocks instant same-tick bounce, then wake restores base pos, buttons, 0 deg tilt, 1.00 opacity.
     hud._last_state_toggle = 0.0
     hud._enter_sleep_mode()
     assert hud._sleeping is True
     assert hud.windowOpacity() == 1.0
     assert hud.orb.isVisible() is True
     assert hud.btn_sys.isVisible() is False
+    assert abs(hud.peek_tilt) == pytest.approx(hud_mod.PEEK_INCLINE_DEG, abs=0.5)
     hud._move_clamped(target)
     hud._wake_controls()
     assert hud._sleeping is True
@@ -316,6 +317,7 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud._wake_controls()
     assert hud._sleeping is False
     assert hud.pos() == base
+    assert hud.peek_tilt == 0.0
     assert hud.windowOpacity() == 1.0
     assert hud.btn_sys.isVisible() is True
 

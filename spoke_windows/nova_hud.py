@@ -134,7 +134,8 @@ CARD_WIDTH = 420
 CARD_HEIGHT = 280
 DOCK_MARGIN = 16
 PEEK_IDLE_SECONDS = 4.0
-PEEK_VISIBLE_WIDTH = 104  # Full glowing robot head/eyes (~100-124px of OrbCanvas) stays peeking on-screen
+PEEK_VISIBLE_WIDTH = 74  # Deep hide-and-seek: hide body into bezel, tilted 135-deg peeking head stays on-screen
+PEEK_INCLINE_DEG = 40.0  # -40 deg tilt on right edge = 135-deg incline leaning toward user
 IDLE_DIM_OPACITY = 1.0  # Robot stays crisp 1.00 opacity; buttons/icons hide instead
 IDLE_HIDE_OPACITY = 1.0
 SLEEP_DEBOUNCE_SECONDS = 0.20  # Short hysteresis so hide/peek triggers promptly without bounce
@@ -1020,6 +1021,15 @@ class OrbCanvas(QWidget):
         p.translate(-ORB_REF_WIDTH / 2.0, -ORB_REF_HEIGHT / 2.0)
         cx = ORB_REF_WIDTH / 2.0
         cy = 90.0 + bob
+        tilt = float(getattr(owner, "peek_tilt", 0.0))
+        peek_side = str(getattr(owner, "_peek_side", "right"))
+        eye_gaze_x = (-5.5 if peek_side == "right" else 5.5) if abs(tilt) > 2.0 else 0.0
+        if abs(tilt) > 0.25:
+            # Lean from the screen-edge torso pivot (right edge -> -40 deg = 135-deg incline toward user)
+            p.translate(cx, cy + 40.0)
+            p.rotate(tilt)
+            p.scale(0.92, 0.92)
+            p.translate(-cx, -(cy + 40.0))
 
         # 0. Soft radial cyan/state rim glow aura behind the robot
         aura = QRadialGradient(QPointF(cx, cy + 16), 86)
@@ -1102,22 +1112,22 @@ class OrbCanvas(QWidget):
         r = 11.5 + pulse
         # Eye glow halo
         p.setBrush(QColor(ring_color.red(), ring_color.green(), ring_color.blue(), 72))
-        p.drawEllipse(QRectF(cx - 20 - (r + 3.5), cy - 2 - (r + 3.5), (r + 3.5) * 2, (r + 3.5) * 2))
+        p.drawEllipse(QRectF(cx - 20 + eye_gaze_x - (r + 3.5), cy - 2 - (r + 3.5), (r + 3.5) * 2, (r + 3.5) * 2))
         p.setBrush(ring_color)
-        p.drawEllipse(QRectF(cx - 20 - r, cy - 2 - r, r * 2, r * 2))
+        p.drawEllipse(QRectF(cx - 20 + eye_gaze_x - r, cy - 2 - r, r * 2, r * 2))
 
         if resolved_state == "happy" or (
             resolved_state == "idle" and owner.online and math.sin(owner.phase * 0.5) > 0.88
         ):
             p.setPen(QPen(ring_color, 4.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawArc(QRectF(cx + 8, cy - 9, 24, 20), 20 * 16, 140 * 16)
+            p.drawArc(QRectF(cx + 8 + eye_gaze_x, cy - 9, 24, 20), 20 * 16, 140 * 16)
         else:
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(ring_color.red(), ring_color.green(), ring_color.blue(), 72))
-            p.drawEllipse(QRectF(cx + 20 - (r + 3.5), cy - 2 - (r + 3.5), (r + 3.5) * 2, (r + 3.5) * 2))
+            p.drawEllipse(QRectF(cx + 20 + eye_gaze_x - (r + 3.5), cy - 2 - (r + 3.5), (r + 3.5) * 2, (r + 3.5) * 2))
             p.setBrush(ring_color)
-            p.drawEllipse(QRectF(cx + 20 - r, cy - 2 - r, r * 2, r * 2))
+            p.drawEllipse(QRectF(cx + 20 + eye_gaze_x - r, cy - 2 - r, r * 2, r * 2))
 
         # 4. Floating White/Silver Paddles (arms) gently waving
         wave = math.sin(owner.phase * 1.4) * 5.0
@@ -1234,6 +1244,8 @@ class NovaOrbitalCompanion(QWidget):
         self._last_tick = time.monotonic()
         self._peek_active = False
         self._sleeping = False
+        self.peek_tilt = 0.0
+        self._peek_side = "right"
         self._last_state_toggle = 0.0
         self._clamping_move = False
         self._window_screen_bound = False
@@ -1594,7 +1606,7 @@ class NovaOrbitalCompanion(QWidget):
         return orb.rect().translated(top_left).adjusted(-6, -6, 6, 6)
 
     def _compute_edge_peek_target(self, geo, sway_px: int = 0) -> QPoint:
-        """Tuck hidden button wing off-edge so the visible robot plays peek-a-boo at the display edge."""
+        """Tuck hidden wing + half torso off-edge so only the tilted peeking head/eyes poke out."""
         base = self._clamp_to_available_geometry(
             self._peek_base_position if not self._peek_base_position.isNull() else self.pos()
         )
@@ -1602,25 +1614,21 @@ class NovaOrbitalCompanion(QWidget):
         orb_left = orb.x() if orb is not None and not orb.geometry().isEmpty() else (self.width() - ORB_WIDTH) // 2
         orb_w = orb.width() if orb is not None and not orb.geometry().isEmpty() else ORB_WIDTH
         orb_right = orb_left + orb_w
-        visible_robot = min(orb_w, max(96, PEEK_VISIBLE_WIDTH))
-        depth = max(0, min(18, abs(int(sway_px))))
+        visible_robot = min(orb_w, max(60, PEEK_VISIBLE_WIDTH))
+        depth = max(0, min(10, abs(int(sway_px))))
         left_dist = abs(base.x() - geo.left())
         right_dist = abs((base.x() + self.width()) - (geo.right() + 1))
         if left_dist <= right_dist:
-            # Left edge: keep the robot cleanly inside geo.left()..geo.left()+orb_w with gentle playful sway.
-            target_x = geo.left() - orb_left - depth
-            min_x = geo.left() - (orb_right - visible_robot)
-            target_x = max(min_x, target_x)
+            self._peek_side = "left"
+            target_x = geo.left() - (orb_right - visible_robot) - depth
         else:
-            # Right edge: slide hidden right button bar off-edge so the robot itself peeks playfully at geo.right().
-            target_x = geo.right() + 1 - orb_right + depth
-            max_x = geo.right() + 1 - (orb_left + visible_robot)
-            target_x = min(max_x, target_x)
+            self._peek_side = "right"
+            target_x = geo.right() + 1 - (orb_left + visible_robot) + depth
         target_y = max(geo.top(), min(base.y(), geo.bottom() - self.height() + 1))
         return QPoint(target_x, target_y)
 
     def _enter_sleep_mode(self) -> None:
-        """Hide icons/buttons on idle and send the crisp 1.00 robot into playful edge hide-and-seek."""
+        """Hide icons/buttons on idle and tilt robot into 135-deg edge hide-and-seek."""
         if self._sleeping:
             return
         now = time.monotonic()
@@ -1635,15 +1643,17 @@ class NovaOrbitalCompanion(QWidget):
             self._set_controls_visible(False)
         else:
             self._set_controls_visible(True)
-        # Robot stays crisp and bright at 1.00 opacity (icons/menus hide instead).
         self.setWindowOpacity(1.0)
         if self._edge_peek_enabled() and screen is not None:
             self._peek_target_position = self._compute_edge_peek_target(screen.availableGeometry())
+            self.peek_tilt = -PEEK_INCLINE_DEG if self._peek_side == "right" else PEEK_INCLINE_DEG
         else:
             self._peek_target_position = QPoint(self._peek_base_position)
+            self.peek_tilt = 0.0
         _log_hud_debug(
             f"EDGE_PEEK_ENTER pid={os.getpid()} base=({self._peek_base_position.x()},{self._peek_base_position.y()}) "
             f"target=({self._peek_target_position.x()},{self._peek_target_position.y()}) "
+            f"side={self._peek_side} tilt={self.peek_tilt:.1f} "
             f"edge_peek={self._edge_peek_enabled()} idle_hide={self._idle_hide_enabled()} "
             f"controls_hidden={self._idle_hide_enabled()} opacity={self.windowOpacity():.2f}"
         )
@@ -1651,13 +1661,14 @@ class NovaOrbitalCompanion(QWidget):
         self.orb.update()
 
     def _wake_controls(self) -> None:
-        """Return from edge hide-and-seek to docked position and show all 10 capsule buttons."""
+        """Return upright from edge hide-and-seek to docked position and show all 10 capsule buttons."""
         changed = self._sleeping or self._peek_active
         now = time.monotonic()
         if changed and self._last_state_toggle and (now - self._last_state_toggle) < SLEEP_DEBOUNCE_SECONDS:
             return
         self._sleeping = False
         self._peek_active = False
+        self.peek_tilt = 0.0
         self.setWindowOpacity(1.0)
         if changed:
             self._last_state_toggle = now
@@ -2675,12 +2686,14 @@ class NovaOrbitalCompanion(QWidget):
             if not self._sleeping:
                 self._enter_sleep_mode()
 
-        # Playful hide-and-seek glide + gentle corner peek at the screen edge while idle
+        # Playful hide-and-seek glide + gentle 135-deg nod at the screen edge while idle
         if self._sleeping and self._edge_peek_enabled() and self.drag_offset is None:
             screen = self._screen_for_window() or QApplication.primaryScreen()
             if screen is not None:
-                sway = int(round((math.sin(self.phase * 0.55) + 1.0) * 9.0))
+                sway = int(round((math.sin(self.phase * 0.55) + 1.0) * 5.0))
                 target = self._compute_edge_peek_target(screen.availableGeometry(), sway_px=sway)
+                nod = math.sin(self.phase * 0.85) * 4.0
+                self.peek_tilt = (-PEEK_INCLINE_DEG if self._peek_side == "right" else PEEK_INCLINE_DEG) + nod
                 self._peek_target_position = target
                 step = max(1, int(round(360 * dt)))
                 dx = target.x() - self.x()
