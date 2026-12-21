@@ -36,7 +36,7 @@ export default function RootLayout({
       lang="en"
       className={`${orbitron.variable} ${rajdhani.variable} ${jetbrainsMono.variable} dark`}
     >
-      <body className="font-sans antialiased bg-[#02060f] text-[#e8f4ff] overflow-hidden">
+      <body className="font-sans antialiased bg-[#000000] text-[#FAFAFA] overflow-hidden">
         {children}
       </body>
     </html>
