@@ -136,8 +136,8 @@ DOCK_MARGIN = 16
 PEEK_IDLE_SECONDS = 5.0
 PEEK_VISIBLE_WIDTH = HUD_WIDTH  # Zero half-cut parking: full robot + capsules stay inside availableGeometry()
 IDLE_DIM_OPACITY = 0.86
-IDLE_HIDE_OPACITY = 0.12  # Used when NOVA_HUD_IDLE_HIDE=1
-SLEEP_DEBOUNCE_SECONDS = 0.85  # Hysteresis to prevent rapid idle/wake bouncing
+IDLE_HIDE_OPACITY = 0.04  # Default fade when NOVA_HUD_IDLE_HIDE=1
+SLEEP_DEBOUNCE_SECONDS = 0.20  # Short hysteresis so tuck/fade triggers promptly without bounce
 APPROVAL_TIMEOUT_SECONDS = 30.0
 
 # Global hotkey (opt-in via NOVA_ENABLE_GLOBAL_HOTKEY=1)
@@ -1573,10 +1573,10 @@ class NovaOrbitalCompanion(QWidget):
         self._apply_mask()
 
     def _edge_peek_enabled(self) -> bool:
-        return os.environ.get("NOVA_HUD_EDGE_PEEK", "0").strip() == "1"
+        return os.environ.get("NOVA_HUD_EDGE_PEEK", "1").strip() != "0"
 
     def _idle_hide_enabled(self) -> bool:
-        return os.environ.get("NOVA_HUD_IDLE_HIDE", "0").strip() == "1"
+        return os.environ.get("NOVA_HUD_IDLE_HIDE", "1").strip() != "0"
 
     def _compute_edge_peek_target(self, geo) -> QPoint:
         """Clamp peek strictly inside availableGeometry() with zero half-cut parking."""

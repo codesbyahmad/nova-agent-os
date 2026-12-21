@@ -233,7 +233,7 @@ def test_hud_peek_restore_and_patrol_toggle(hud):
     assert hud.btn_patrol.text() == "PATROL"
 
 
-def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, qapp):
+def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, hud_mod, qapp, monkeypatch):
     from PyQt6.QtCore import QPoint
 
     # Awake initially: header, footer, all 10 buttons, and orb are visible at full opacity.
@@ -248,11 +248,12 @@ def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, qapp):
     assert hud.mask().contains(btn_center) is True
     assert hud.mask().contains(orb_center) is True
 
-    # Idle dim mode: robot and all controls stay visible & masked (never vanish!), gently dimmed.
+    # Idle dim/hide mode: robot and all controls stay visible in layout (never collapsed), faded/dimmed.
+    monkeypatch.setenv("NOVA_HUD_IDLE_HIDE", "0")
     hud._enter_sleep_mode()
     qapp.processEvents()
     assert hud._sleeping is True
-    assert hud.windowOpacity() == pytest.approx(0.86, abs=0.01)
+    assert hud.windowOpacity() == pytest.approx(hud_mod.IDLE_DIM_OPACITY, abs=0.01)
     assert hud.orb.isVisible() is True
     assert hud.title_lbl.isVisible() is True
     assert hud.status_lbl.isVisible() is True
@@ -278,19 +279,11 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud._dock_to_screen()
     base = hud.pos()
 
-    # Default (NOVA_HUD_EDGE_PEEK unset / 0): parked inside dock, zero sliding, gentle dim.
+    # Defaults: NOVA_HUD_EDGE_PEEK=1 (bounded strictly inside availableGeometry) & NOVA_HUD_IDLE_HIDE=1 (0.04 fade).
     monkeypatch.delenv("NOVA_HUD_EDGE_PEEK", raising=False)
     monkeypatch.delenv("NOVA_HUD_IDLE_HIDE", raising=False)
-    assert hud._edge_peek_enabled() is False
-    hud._last_state_toggle = 0.0
-    hud._enter_sleep_mode()
-    assert hud._peek_target_position == base
-    assert hud.windowOpacity() == pytest.approx(hud_mod.IDLE_DIM_OPACITY, abs=0.01)
-    hud._last_state_toggle = 0.0
-    hud._wake_controls()
-
-    # Opt-in edge-peek (NOVA_HUD_EDGE_PEEK=1): strictly inside availableGeometry() (zero half-cut slicing).
-    monkeypatch.setenv("NOVA_HUD_EDGE_PEEK", "1")
+    assert hud._edge_peek_enabled() is True
+    assert hud._idle_hide_enabled() is True
     target = hud._compute_edge_peek_target(geo)
     assert target.x() >= geo.left()
     assert target.x() + hud.width() <= geo.right() + 1
@@ -304,28 +297,29 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud._apply_mask()
     assert hud.mask().isEmpty() is False
 
-    # Immediate wake right after sleep is debounced so rapid ticks cannot bounce visibility.
+    # Short debounce blocks instant same-tick bounce, then wake restores exact base position + 1.00 opacity.
     hud._last_state_toggle = 0.0
     hud._enter_sleep_mode()
     assert hud._sleeping is True
+    assert hud.windowOpacity() == pytest.approx(hud_mod.IDLE_HIDE_OPACITY, abs=0.01)
+    assert hud._peek_target_position == target
     hud._move_clamped(target)
     hud._wake_controls()
     assert hud._sleeping is True
 
-    # Once debounce window passes, wake restores exact base position and 1.00 opacity.
     hud._last_state_toggle = 0.0
     hud._wake_controls()
     assert hud._sleeping is False
     assert hud.pos() == base
     assert hud.windowOpacity() == 1.0
 
-    # NOVA_HUD_IDLE_HIDE=1 cleanly fades without clipping, then wakes to 1.00 + full geometry.
+    # Opt-out NOVA_HUD_EDGE_PEEK=0 locks dock position; NOVA_HUD_IDLE_HIDE=0 uses soft dim.
     monkeypatch.setenv("NOVA_HUD_EDGE_PEEK", "0")
-    monkeypatch.setenv("NOVA_HUD_IDLE_HIDE", "1")
+    monkeypatch.setenv("NOVA_HUD_IDLE_HIDE", "0")
     hud._last_state_toggle = 0.0
     hud._enter_sleep_mode()
-    assert hud.windowOpacity() == pytest.approx(hud_mod.IDLE_HIDE_OPACITY, abs=0.01)
-    assert hud.pos() == base
+    assert hud._peek_target_position == base
+    assert hud.windowOpacity() == pytest.approx(hud_mod.IDLE_DIM_OPACITY, abs=0.01)
     assert geo.contains(hud.frameGeometry().topLeft()) and geo.contains(hud.frameGeometry().bottomRight())
     hud._last_state_toggle = 0.0
     hud._wake_controls()
