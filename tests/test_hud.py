@@ -233,52 +233,56 @@ def test_hud_peek_restore_and_patrol_toggle(hud):
     assert hud.btn_patrol.text() == "PATROL"
 
 
-def test_hud_sleep_wake_hides_chrome_and_syncs_mask(hud, qapp):
+def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, qapp):
     from PyQt6.QtCore import QPoint
 
-    # Awake initially: header, footer, all 10 buttons, and orb are visible.
+    # Awake initially: header, footer, all 10 buttons, and orb are visible at full opacity.
     assert hud._sleeping is False
+    assert hud.windowOpacity() == 1.0
+    assert hud.orb.isVisible() is True
     assert hud.title_lbl.isVisible() is True
     assert hud.status_lbl.isVisible() is True
     assert hud.footer_lbl.isVisible() is True
-    assert hud.btn_sys.isVisible() is True
     btn_center = hud.btn_sys.mapTo(hud, QPoint(hud.btn_sys.width() // 2, hud.btn_sys.height() // 2))
     orb_center = hud.orb.mapTo(hud, QPoint(hud.orb.width() // 2, hud.orb.height() // 2))
     assert hud.mask().contains(btn_center) is True
     assert hud.mask().contains(orb_center) is True
 
-    # Enter sleep mode: only the robot companion stays visible; controls become click-through.
+    # Idle dim mode: robot and all controls stay visible & masked (never vanish!), gently dimmed.
     hud._enter_sleep_mode()
     qapp.processEvents()
     assert hud._sleeping is True
+    assert hud.windowOpacity() == pytest.approx(0.72, abs=0.01)
     assert hud.orb.isVisible() is True
-    assert hud.title_lbl.isVisible() is False
-    assert hud.status_lbl.isVisible() is False
-    assert hud.footer_lbl.isVisible() is False
+    assert hud.title_lbl.isVisible() is True
+    assert hud.status_lbl.isVisible() is True
+    assert hud.footer_lbl.isVisible() is True
     for _, attr, _ in hud._button_specs:
-        assert getattr(hud, attr).isVisible() is False, attr
+        assert getattr(hud, attr).isVisible() is True, attr
     assert hud.mask().contains(orb_center) is True
-    assert hud.mask().contains(btn_center) is False
+    assert hud.mask().contains(btn_center) is True
 
-    # Toast while sleeping stays masked, and hiding it does not resurrect footer_lbl.
-    hud.show_toast("TEST SLEEP TOAST", "info", 600)
-    qapp.processEvents()
-    assert hud.toast_lbl.isVisible() is True
-    toast_center = hud.toast_lbl.geometry().center()
-    assert hud.mask().contains(toast_center) is True
-    hud._hide_toast()
-    qapp.processEvents()
-    assert hud.footer_lbl.isVisible() is False
-
-    # Wake on hazard/fault alert: all controls return and mask updates.
+    # Wake on hover/hazard alert: crisp full opacity restored.
     hud.on_fault("Acoustic hazard detected")
     qapp.processEvents()
     assert hud._sleeping is False
-    assert hud.title_lbl.isVisible() is True
-    assert hud.status_lbl.isVisible() is True
-    assert hud.btn_sys.isVisible() is True
-    assert hud.mask().contains(btn_center) is True
     assert hud.windowOpacity() == 1.0
+    assert hud.mask().contains(btn_center) is True
+
+
+def test_hud_crash_logger_writes_runtime_log(hud_mod, tmp_path, monkeypatch):
+    monkeypatch.setenv("NOVA_RUNTIME_DIR", str(tmp_path))
+    try:
+        raise RuntimeError("simulated hud boom")
+    except RuntimeError:
+        import sys
+
+        hud_mod._log_hud_crash("TEST_CRASH", *sys.exc_info())
+    crash_log = tmp_path / "hud_crash.log"
+    assert crash_log.exists()
+    content = crash_log.read_text(encoding="utf-8")
+    assert "TEST_CRASH" in content
+    assert "simulated hud boom" in content
 
 
 def test_hud_clamps_and_resets_out_of_bounds_position(hud, hud_mod, qapp, tmp_path, monkeypatch):

@@ -1,14 +1,14 @@
 @import "tailwindcss";
 
 @theme inline {
-  --color-void: #02060f;
-  --color-deep: #060d1b;
-  --color-panel: rgba(8, 17, 34, 0.78);
-  --color-cyan-glow: #00f0ff;
-  --color-indigo-glow: #6d7cff;
-  --color-emerald-glow: #10e89b;
-  --color-amber-glow: #ffb020;
-  --color-crimson-glow: #ff2a5f;
+  --color-void: #000000;
+  --color-deep: #0A0A0A;
+  --color-panel: #0A0A0A;
+  --color-elevated: #141414;
+  --color-border-mono: #262626;
+  --color-text-primary: #FAFAFA;
+  --color-text-muted: #A1A1AA;
+  --color-hazard: #EF4444;
   --font-display: var(--font-orbitron), "Orbitron", "Segoe UI", sans-serif;
   --font-sans: var(--font-rajdhani), "Rajdhani", "Segoe UI", system-ui, sans-serif;
   --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", "Consolas", monospace;
@@ -16,7 +16,7 @@
 
 :root {
   color-scheme: dark;
-  --accent: #00f0ff;
+  --accent: #FFFFFF;
 }
 
 html,
@@ -25,31 +25,38 @@ body {
   width: 100%;
   margin: 0;
   padding: 0;
-  background-color: #02060f;
-  color: #e8f4ff;
+  background-color: #000000;
+  color: #FAFAFA;
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
 }
 
-body[data-state="listening"] { --accent: #00f0ff; }
-body[data-state="thinking"]  { --accent: #7b84ff; }
+body[data-state="listening"],
+body[data-state="thinking"],
 body[data-state="happy"],
-body[data-state="calm"]      { --accent: #10e89b; }
-body[data-state="alert"]     { --accent: #ffb020; }
-body[data-state="urgent"]    { --accent: #ff2a5f; }
+body[data-state="calm"],
+body[data-state="alert"],
+body[data-state="idle"],
+body[data-state="neutral"],
+body[data-state="excited"] {
+  --accent: #FFFFFF;
+}
+
+body[data-state="urgent"] {
+  --accent: #EF4444;
+}
 
 .bg-tactical-grid {
   background-image:
-    linear-gradient(rgba(0, 240, 255, 0.032) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(0, 240, 255, 0.032) 1px, transparent 1px);
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
   background-size: 40px 40px;
 }
 
 .nova-panel {
   position: relative;
-  background: rgba(8, 17, 34, 0.78);
-  border: 1px solid rgba(0, 240, 255, 0.14);
-  backdrop-filter: blur(12px);
+  background: #0A0A0A;
+  border: 1px solid #262626;
 }
 
 .nova-panel::before {
@@ -59,23 +66,22 @@ body[data-state="urgent"]    { --accent: #ff2a5f; }
   left: 0;
   right: 0;
   height: 1px;
-  background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  opacity: 0.45;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22), transparent);
   pointer-events: none;
 }
 
 @keyframes strobePulse {
-  from { box-shadow: inset 0 0 40px rgba(255, 42, 95, 0.35); }
-  to   { box-shadow: inset 0 0 110px rgba(255, 42, 95, 0.82); }
+  from { box-shadow: inset 0 0 40px rgba(239, 68, 68, 0.35); }
+  to   { box-shadow: inset 0 0 110px rgba(239, 68, 68, 0.85); }
 }
 
 .hazard-strobe-active {
-  border: 6px solid #ff2a5f;
-  box-shadow: inset 0 0 90px rgba(255, 42, 95, 0.55);
+  border: 6px solid #EF4444;
+  box-shadow: inset 0 0 90px rgba(239, 68, 68, 0.55);
   animation: strobePulse 0.7s infinite alternate;
 }
 
 .nova-scroll::-webkit-scrollbar { width: 5px; height: 5px; }
 .nova-scroll::-webkit-scrollbar-track { background: transparent; }
-.nova-scroll::-webkit-scrollbar-thumb { background: rgba(0, 240, 255, 0.22); border-radius: 99px; }
-.nova-scroll::-webkit-scrollbar-thumb:hover { background: rgba(0, 240, 255, 0.45); }
+.nova-scroll::-webkit-scrollbar-thumb { background: #262626; border-radius: 99px; }
+.nova-scroll::-webkit-scrollbar-thumb:hover { background: #525252; }

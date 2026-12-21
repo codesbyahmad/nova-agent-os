@@ -51,6 +51,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1275,6 +1276,7 @@ class NovaOrbitalCompanion(QWidget):
         self._restore_or_dock()
         self._apply_mask()
         self._bind_screen_signals()
+        self._log_geometry("init")
 
         if os.environ.get("NOVA_HUD_AUTOCONNECT", "1").strip() != "0":
             self.link.start()
@@ -1497,29 +1499,32 @@ class NovaOrbitalCompanion(QWidget):
 
     def _apply_mask(self):
         """Composite click-through mask covering only floating robot, buttons, and pills."""
+        if os.environ.get("NOVA_HUD_DISABLE_MASK", "").strip() == "1":
+            self.clearMask()
+            return
         region = QRegion()
         if self.layout() is not None:
             self.layout().activate()
 
-        # 1. Floating capsule buttons (rounded pill shapes)
+        # 1. Floating capsule buttons (rounded pill shapes, generously padded for HiDPI)
         for _, attr, _ in getattr(self, "_button_specs", []):
             btn = getattr(self, attr, None)
             if btn is not None and btn.isVisible():
                 g = btn.geometry()
                 if not g.isEmpty():
                     path = QPainterPath()
-                    path.addRoundedRect(QRectF(g).adjusted(-1, -1, 1, 1), g.height() / 2.0, g.height() / 2.0)
+                    path.addRoundedRect(QRectF(g).adjusted(-2, -2, 2, 2), g.height() / 2.0 + 1.0, g.height() / 2.0 + 1.0)
                     region = region.united(QRegion(path.toFillPolygon().toPolygon()))
 
-        # 2. Central robot companion + holographic ring aura
+        # 2. Central robot companion + holographic ring aura (generous ellipse for HiDPI safety)
         orb = getattr(self, "orb", None)
-        if orb is not None and orb.isVisible():
+        if orb is not None:
             og = orb.geometry()
             if not og.isEmpty():
                 cx = og.left() + og.width() / 2.0
-                cy = og.top() + og.height() * 0.49
-                rx = og.width() * 0.48
-                ry = og.height() * 0.45
+                cy = og.top() + og.height() * 0.50
+                rx = og.width() * 0.54
+                ry = og.height() * 0.51
                 path = QPainterPath()
                 path.addEllipse(QPointF(cx, cy), rx, ry)
                 region = region.united(QRegion(path.toFillPolygon().toPolygon()))
@@ -1533,7 +1538,7 @@ class NovaOrbitalCompanion(QWidget):
                 lg = lbl.geometry()
                 if not lg.isEmpty():
                     path = QPainterPath()
-                    path.addRoundedRect(QRectF(lg).adjusted(-1, -1, 1, 1), radius, radius)
+                    path.addRoundedRect(QRectF(lg).adjusted(-2, -2, 2, 2), radius, radius)
                     region = region.united(QRegion(path.toFillPolygon().toPolygon()))
 
         if region.isEmpty():
@@ -1541,42 +1546,61 @@ class NovaOrbitalCompanion(QWidget):
         self.setMask(region)
 
     def _set_controls_visible(self, visible: bool) -> None:
-        """Show or collapse header pill, footer pill, and button bars (keep robot visible)."""
-        show = bool(visible)
+        """Keep the robot and controls permanently visible; only adjust soft idle state."""
+        del visible
+        if hasattr(self, "orb"):
+            self.orb.setVisible(True)
         for lbl_name in ("title_lbl", "status_lbl", "footer_lbl"):
             lbl = getattr(self, lbl_name, None)
             if lbl is not None:
-                lbl.setVisible(show)
+                lbl.setVisible(True)
         for _, attr, _ in getattr(self, "_button_specs", []):
             btn = getattr(self, attr, None)
             if btn is not None:
-                btn.setVisible(show)
+                btn.setVisible(True)
         self._apply_mask()
 
     def _enter_sleep_mode(self) -> None:
-        """Collapse surrounding chrome so only the robot companion stays visible on-screen."""
+        """Gentle idle dim (never hides the robot or collapses controls)."""
         if self._sleeping:
             return
         self._sleeping = True
         self._peek_active = True
-        self._set_controls_visible(False)
-        self.setWindowOpacity(0.88)
+        self._set_controls_visible(True)
+        self.setWindowOpacity(0.72)
         self._sync_clock_state()
         self.orb.update()
 
     def _wake_controls(self) -> None:
-        """Restore header, footer, and button bars and re-sync the click-through mask."""
+        """Restore crisp full opacity on hover, click, or activity."""
         changed = self._sleeping or self._peek_active
         self._sleeping = False
         self._peek_active = False
-        if changed:
-            self._set_controls_visible(True)
         self.setWindowOpacity(1.0)
         self._idle_started = time.monotonic()
         self._last_mouse_pos = QCursor.pos()
         if changed:
+            self._set_controls_visible(True)
             self._sync_clock_state()
             self.orb.update()
+
+    def _ensure_topmost(self) -> None:
+        """Keep Frameless + WindowStaysOnTopHint + Tool pinned across focus changes."""
+        required = (
+            Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+        )
+        if (self.windowFlags() & required) != required:
+            was_visible = self.isVisible()
+            self.setWindowFlags(required)
+            if was_visible:
+                self.show()
+        if self.isVisible():
+            self.raise_()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        if not self.card.isVisible() and not self.correction_dialog.isVisible():
+            QTimer.singleShot(120, self._ensure_topmost)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1635,7 +1659,7 @@ class NovaOrbitalCompanion(QWidget):
                 "background: rgba(5, 12, 25, 190); border: 1px solid rgba(34, 211, 238, 80); "
                 "border-radius: 6px; padding: 0px 6px;"
             )
-            self.footer_lbl.setVisible(not self._sleeping)
+            self.footer_lbl.setVisible(True)
         self._apply_mask()
 
     def _set_status_badge(self, text: str, color: str) -> None:
@@ -1648,12 +1672,31 @@ class NovaOrbitalCompanion(QWidget):
         if self.isVisible():
             self._apply_mask()
 
+    def _log_geometry(self, event_name: str) -> None:
+        try:
+            screen = self._screen_for_window() or QApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen is not None else None
+            dpr = screen.devicePixelRatio() if screen is not None else 1.0
+            mrect = self.mask().boundingRect()
+            flags = int(self.windowFlags())
+            mask_disabled = os.environ.get("NOVA_HUD_DISABLE_MASK", "").strip() == "1"
+            _log_hud_debug(
+                f"{event_name} pid={os.getpid()} visible={self.isVisible()} opacity={self.windowOpacity():.2f} "
+                f"pos=({self.x()},{self.y()}) size=({self.width()}x{self.height()}) "
+                f"avail={None if avail is None else (avail.x(), avail.y(), avail.width(), avail.height())} "
+                f"dpr={dpr:.2f} flags=0x{flags:x} mask_disabled={mask_disabled} "
+                f"mask_rect=({mrect.x()},{mrect.y()},{mrect.width()}x{mrect.height()})"
+            )
+        except Exception:
+            pass
+
     # -- show/paint events ----------------------------------------------------
     def showEvent(self, event):
         super().showEvent(event)
         self._bind_window_screen_signal()
         self._ensure_on_screen()
         self._apply_mask()
+        self._log_geometry("showEvent")
         self._last_tick = time.monotonic()
         self._sync_clock_state()
 
@@ -2582,8 +2625,54 @@ class NovaOrbitalCompanion(QWidget):
         super().closeEvent(event)
 
 
+def _log_hud_debug(message: str) -> None:
+    """Append startup/geometry diagnostics to runtime/hud_debug.log."""
+    try:
+        log_path = runtime_dir() / "hud_debug.log"
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"[{stamp}] {message}\n")
+    except Exception:
+        pass
+
+
+def _log_hud_crash(prefix: str, exc_type, exc_value, exc_tb) -> None:
+    """Append unhandled exceptions to runtime/hud_crash.log so crashes are never silent."""
+    try:
+        log_path = runtime_dir() / "hud_crash.log"
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        formatted = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(f"\n[{stamp}] {prefix}\n{formatted}\n")
+    except Exception:
+        pass
+
+
+def _install_crash_hooks() -> None:
+    def _sys_hook(exc_type, exc_value, exc_tb):
+        _log_hud_crash("UNHANDLED_EXCEPTION", exc_type, exc_value, exc_tb)
+        sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+    def _thread_hook(args):
+        _log_hud_crash(
+            f"UNHANDLED_THREAD_EXCEPTION ({getattr(args.thread, 'name', 'thread')})",
+            args.exc_type,
+            args.exc_value,
+            args.exc_traceback,
+        )
+
+    sys.excepthook = _sys_hook
+    threading.excepthook = _thread_hook
+
+
 if __name__ == "__main__":
+    _install_crash_hooks()
+    _log_hud_debug(
+        f"STARTUP pid={os.getpid()} python={sys.executable} "
+        f"NOVA_HUD_DISABLE_MASK={os.environ.get('NOVA_HUD_DISABLE_MASK', '')!r}"
+    )
     if not acquire_hud_instance_lock():
+        _log_hud_debug(f"LOCK_HELD_EXIT pid={os.getpid()}")
         raise SystemExit(0)
     if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen":
         try:
@@ -2596,12 +2685,17 @@ if __name__ == "__main__":
     app.setApplicationName("N.O.V.A. Agent OS")
     hud = NovaOrbitalCompanion()
     hud.show()
-    hud.raise_()
+    hud._ensure_topmost()
     hud.activateWindow()
+    hud._log_geometry("post_show")
     exit_code = 0
     try:
         exit_code = app.exec()
+    except Exception:
+        _log_hud_crash("MAIN_LOOP_EXCEPTION", *sys.exc_info())
+        exit_code = 1
     finally:
+        _log_hud_debug(f"EXIT pid={os.getpid()} exit_code={exit_code}")
         try:
             hud.link.shutdown()
             hud.card.close()

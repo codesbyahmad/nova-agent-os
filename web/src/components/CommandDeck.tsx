@@ -528,21 +528,21 @@ export default function CommandDeck() {
   ).toUpperCase();
 
   return (
-    <div className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#02060f] text-[#e8f4ff]">
+    <div className="relative flex h-dvh w-screen flex-col overflow-hidden bg-[#000000] text-[#FAFAFA]">
       <div className="bg-tactical-grid pointer-events-none fixed inset-0 z-0" aria-hidden="true" />
 
       {/* Full-screen Crimson Hazard Strobe */}
       {hazardBanner && (
         <div className="hazard-strobe-active fixed inset-0 z-[100] flex items-start justify-center pt-5">
-          <div className="flex items-center gap-3 rounded-md border border-[#ff2a5f] bg-[#1e050e]/95 px-5 py-2.5 shadow-[0_0_32px_rgba(255,42,95,0.65)]">
-            <span className="h-2.5 w-2.5 rounded-full bg-[#ff2a5f] shadow-[0_0_10px_#ff2a5f]" />
-            <span className="font-display text-xs font-bold tracking-[0.12em] text-[#ffd6e0]">
+          <div className="flex items-center gap-3 rounded-md border border-[#EF4444] bg-[#0A0A0A] px-5 py-2.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-[#EF4444]" />
+            <span className="font-display text-xs font-bold tracking-[0.12em] text-[#FAFAFA]">
               {hazardBanner}
             </span>
             <button
               type="button"
               onClick={() => setHazardBanner(null)}
-              className="rounded border border-[#ff2a5f]/70 bg-[#ff2a5f]/20 px-2.5 py-1 font-mono text-[10px] font-bold text-white hover:bg-[#ff2a5f]/40"
+              className="rounded border border-[#EF4444] bg-[#EF4444] px-2.5 py-1 font-mono text-[10px] font-bold text-[#000000] hover:bg-[#DC2626]"
             >
               ACKNOWLEDGE
             </button>
@@ -552,8 +552,8 @@ export default function CommandDeck() {
 
       {/* High-Impact Command Confirmation Banner */}
       {confirmCmd && (
-        <div className="fixed left-1/2 top-[70px] z-[90] flex -translate-x-1/2 flex-wrap items-center gap-2.5 rounded-md border border-[#ffb020] bg-[#1c1406]/95 px-4 py-2 shadow-[0_0_26px_rgba(255,176,32,0.4)]">
-          <span className="font-display text-[11px] tracking-[0.1em] text-[#ffe8b8]">
+        <div className="fixed left-1/2 top-[70px] z-[90] flex -translate-x-1/2 flex-wrap items-center gap-2.5 rounded-md border border-[#FFFFFF] bg-[#0A0A0A] px-4 py-2">
+          <span className="font-display text-[11px] tracking-[0.1em] text-[#FAFAFA]">
             POLICY GATE: CONFIRM &quot;{confirmCmd.toUpperCase()}&quot;
           </span>
           <button
@@ -563,14 +563,14 @@ export default function CommandDeck() {
               setConfirmCmd(null);
               void dispatchCommand(c, true);
             }}
-            className="rounded border border-[#10e89b] px-2.5 py-1 font-mono text-[10px] font-bold text-[#10e89b] hover:bg-[#10e89b]/20"
+            className="rounded bg-[#FFFFFF] px-2.5 py-1 font-mono text-[10px] font-bold text-[#000000] hover:bg-[#E5E5E5]"
           >
             CONFIRM &amp; EXECUTE
           </button>
           <button
             type="button"
             onClick={() => setConfirmCmd(null)}
-            className="rounded border border-[#ff2a5f]/70 px-2.5 py-1 font-mono text-[10px] text-[#ffc7d6] hover:bg-[#ff2a5f]/20"
+            className="rounded border border-[#262626] bg-[#0A0A0A] px-2.5 py-1 font-mono text-[10px] text-[#FAFAFA] hover:bg-[#141414]"
           >
             CANCEL
           </button>
@@ -579,7 +579,7 @@ export default function CommandDeck() {
 
       {/* Optional NOVA_ACCESS_TOKEN Auth Modal */}
       {authModalOpen && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -590,10 +590,10 @@ export default function CommandDeck() {
             }}
             className="nova-panel w-full max-w-sm rounded-lg p-5"
           >
-            <h3 className="font-display text-xs font-bold tracking-[0.14em] text-[#00f0ff]">
+            <h3 className="font-display text-xs font-bold tracking-[0.14em] text-[#FAFAFA]">
               ACCESS TOKEN // AUTH
             </h3>
-            <p className="mt-1.5 text-xs text-[#98b4d4]">
+            <p className="mt-1.5 text-xs text-[#A1A1AA]">
               Optional Bearer token for protected Hub routes. Leave empty for open loopback dev mode.
             </p>
             <input
@@ -601,19 +601,19 @@ export default function CommandDeck() {
               value={tokenInput}
               onChange={(e) => setTokenInput(e.target.value)}
               placeholder="Paste NOVA_ACCESS_TOKEN..."
-              className="mt-3 w-full rounded border border-[#00f0ff]/30 bg-[#02060f] px-3 py-2 font-mono text-xs text-white outline-none focus:border-[#00f0ff]"
+              className="mt-3 w-full rounded border border-[#262626] bg-[#000000] px-3 py-2 font-mono text-xs text-[#FAFAFA] outline-none focus:border-[#FFFFFF]"
             />
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(false)}
-                className="rounded border border-white/15 px-3 py-1.5 font-mono text-[11px] text-[#98b4d4]"
+                className="rounded border border-[#262626] bg-[#0A0A0A] px-3 py-1.5 font-mono text-[11px] text-[#FAFAFA] hover:bg-[#141414]"
               >
                 CANCEL
               </button>
               <button
                 type="submit"
-                className="rounded border border-[#00f0ff] bg-[#00f0ff]/20 px-3 py-1.5 font-mono text-[11px] font-bold text-white"
+                className="rounded bg-[#FFFFFF] px-3 py-1.5 font-mono text-[11px] font-bold text-[#000000] hover:bg-[#E5E5E5]"
               >
                 SAVE
               </button>
@@ -623,58 +623,58 @@ export default function CommandDeck() {
       )}
 
       {/* TOP ORBITAL BAR — engineered to fit cleanly at 1036px and 1440px */}
-      <header className="relative z-20 flex h-[58px] shrink-0 items-center justify-between gap-2 border-b border-[#00f0ff]/15 bg-[#050b18]/92 px-3 backdrop-blur-md">
+      <header className="relative z-20 flex h-[58px] shrink-0 items-center justify-between gap-2 border-b border-[#262626] bg-[#000000] px-3">
         <div className="flex min-w-0 items-center gap-2.5">
           <button
             type="button"
             onClick={() => setRailCollapsed((c) => !c)}
-            className="rounded border border-[#00f0ff]/25 bg-[#0a162c] px-2 py-1 font-mono text-[11px] text-[#00f0ff] hover:border-[#00f0ff]"
+            className="rounded border border-[#262626] bg-[#0A0A0A] px-2 py-1 font-mono text-[11px] text-[#FAFAFA] hover:bg-[#141414]"
             title="Collapse / expand navigation rail"
           >
             {railCollapsed ? "»" : "«"}
           </button>
           <div className="min-w-0">
-            <div className="truncate font-display text-sm font-bold tracking-[0.12em] text-white">
-              N.O.V.A. <span className="text-[10px] font-semibold text-[#00f0ff]">v5 // NEXT</span>
+            <div className="truncate font-display text-sm font-bold tracking-[0.12em] text-[#FAFAFA]">
+              N.O.V.A. <span className="text-[10px] font-semibold text-[#A1A1AA]">v5 // NEXT</span>
             </div>
-            <div className="hidden truncate text-[9px] tracking-[0.14em] text-[#6e8bad] sm:block">
+            <div className="hidden truncate text-[9px] tracking-[0.14em] text-[#A1A1AA] sm:block">
               AGENTWATCH COMMAND DECK
             </div>
           </div>
         </div>
 
         <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
-          <div className="rounded border border-[#00f0ff]/15 bg-[#0b1830]/75 px-2 py-1">
-            <div className="text-[8px] tracking-[0.12em] text-[#6e8bad]">STATE</div>
-            <div className="font-display text-[10px] font-bold text-[#00f0ff]">
+          <div className="rounded border border-[#262626] bg-[#0A0A0A] px-2 py-1">
+            <div className="text-[8px] tracking-[0.12em] text-[#A1A1AA]">STATE</div>
+            <div className="font-display text-[10px] font-bold text-[#FAFAFA]">
               {coreState.toUpperCase()}
             </div>
           </div>
 
-          <div className="hidden rounded border border-[#00f0ff]/15 bg-[#0b1830]/75 px-2 py-1 md:block">
-            <div className="text-[8px] tracking-[0.12em] text-[#6e8bad]">HUB</div>
+          <div className="hidden rounded border border-[#262626] bg-[#0A0A0A] px-2 py-1 md:block">
+            <div className="text-[8px] tracking-[0.12em] text-[#A1A1AA]">HUB</div>
             <select
               value={hubUrl}
               onChange={(e) => {
                 setHubUrl(e.target.value);
                 saveStoredHubUrl(e.target.value);
               }}
-              className="bg-transparent font-mono text-[10px] font-semibold text-[#00f0ff] outline-none"
+              className="bg-transparent font-mono text-[10px] font-semibold text-[#FAFAFA] outline-none"
             >
               {Array.from(new Set(DEFAULT_HUB_CANDIDATES)).map((u) => (
-                <option key={u} value={u} className="bg-[#081326] text-white">
+                <option key={u} value={u} className="bg-[#0A0A0A] text-[#FAFAFA]">
                   {u.replace("http://", "")}
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="rounded border border-[#00f0ff]/15 bg-[#0b1830]/75 px-2 py-1">
-            <div className="text-[8px] tracking-[0.12em] text-[#6e8bad]">{providerLabel}</div>
+          <div className="rounded border border-[#262626] bg-[#0A0A0A] px-2 py-1">
+            <div className="text-[8px] tracking-[0.12em] text-[#A1A1AA]">{providerLabel}</div>
             <select
               value={health?.model ?? "gemini-3.5-flash-lite"}
               onChange={(e) => void handleModelSwitch(e.target.value)}
-              className="max-w-[140px] bg-transparent font-mono text-[10px] font-semibold text-[#00f0ff] outline-none"
+              className="max-w-[140px] bg-transparent font-mono text-[10px] font-semibold text-[#FAFAFA] outline-none"
               aria-label="Active neural model"
             >
               {(health?.models?.length
@@ -685,23 +685,23 @@ export default function CommandDeck() {
                     { id: "gemini-4-hydrogen", label: "GEMINI 4 HYDROGEN" },
                   ]
               ).map((m) => (
-                <option key={m.id} value={m.id} className="bg-[#081326] text-white">
+                <option key={m.id} value={m.id} className="bg-[#0A0A0A] text-[#FAFAFA]">
                   {m.label}
                 </option>
               ))}
             </select>
           </div>
 
-          <div className="hidden rounded border border-[#00f0ff]/15 bg-[#0b1830]/75 px-2 py-1 font-mono tabular-nums lg:block">
-            <div className="text-[8px] tracking-[0.12em] text-[#6e8bad]">LATENCY</div>
-            <div className="text-[11px] font-semibold">
+          <div className="hidden rounded border border-[#262626] bg-[#0A0A0A] px-2 py-1 font-mono tabular-nums lg:block">
+            <div className="text-[8px] tracking-[0.12em] text-[#A1A1AA]">LATENCY</div>
+            <div className="text-[11px] font-semibold text-[#FAFAFA]">
               {telemetry?.avg_latency_ms ? `${telemetry.avg_latency_ms} ms` : "-- ms"}
             </div>
           </div>
 
-          <div className="hidden rounded border border-[#00f0ff]/15 bg-[#0b1830]/75 px-2 py-1 font-mono tabular-nums sm:block">
-            <div className="text-[8px] tracking-[0.12em] text-[#6e8bad]">CPU / RAM</div>
-            <div className="text-[11px] font-semibold">
+          <div className="hidden rounded border border-[#262626] bg-[#0A0A0A] px-2 py-1 font-mono tabular-nums sm:block">
+            <div className="text-[8px] tracking-[0.12em] text-[#A1A1AA]">CPU / RAM</div>
+            <div className="text-[11px] font-semibold text-[#FAFAFA]">
               {telemetry ? `${telemetry.cpu_percent}% / ${telemetry.ram_percent}%` : "--% / --%"}
             </div>
           </div>
@@ -713,8 +713,8 @@ export default function CommandDeck() {
             onClick={() => setLargeCaptions((v) => !v)}
             className={`rounded border px-2 py-1 font-mono text-[10px] font-semibold ${
               largeCaptions
-                ? "border-[#00f0ff] bg-[#00f0ff]/15 text-[#00f0ff]"
-                : "border-[#00f0ff]/20 bg-[#0b1830]/75 text-[#98b4d4]"
+                ? "border-[#FFFFFF] bg-[#FFFFFF] text-[#000000] hover:bg-[#E5E5E5]"
+                : "border-[#262626] bg-[#0A0A0A] text-[#FAFAFA] hover:bg-[#141414]"
             }`}
             title="Toggle Large Accessibility Captions"
           >
@@ -725,8 +725,8 @@ export default function CommandDeck() {
             onClick={() => setStrobeEnabled((v) => !v)}
             className={`hidden rounded border px-2 py-1 font-mono text-[10px] font-semibold sm:inline-block ${
               strobeEnabled
-                ? "border-[#00f0ff] bg-[#00f0ff]/15 text-[#00f0ff]"
-                : "border-[#00f0ff]/20 bg-[#0b1830]/75 text-[#98b4d4]"
+                ? "border-[#FFFFFF] bg-[#FFFFFF] text-[#000000] hover:bg-[#E5E5E5]"
+                : "border-[#262626] bg-[#0A0A0A] text-[#FAFAFA] hover:bg-[#141414]"
             }`}
           >
             STROBE
@@ -739,8 +739,8 @@ export default function CommandDeck() {
             }}
             className={`rounded border px-2 py-1 font-mono text-[10px] font-semibold ${
               authToken
-                ? "border-[#10e89b]/60 bg-[#10e89b]/10 text-[#10e89b]"
-                : "border-[#00f0ff]/20 bg-[#0b1830]/75 text-[#98b4d4]"
+                ? "border-[#FFFFFF] bg-[#FFFFFF] text-[#000000] hover:bg-[#E5E5E5]"
+                : "border-[#262626] bg-[#0A0A0A] text-[#FAFAFA] hover:bg-[#141414]"
             }`}
           >
             {authToken ? "AUTH ON" : "AUTH"}
@@ -748,18 +748,22 @@ export default function CommandDeck() {
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            className="rounded border border-[#00f0ff]/35 bg-[#00f0ff]/10 px-2.5 py-1 font-mono text-[10px] font-bold text-[#00f0ff] hover:bg-[#00f0ff]/25 tabular-nums"
+            className="rounded border border-[#262626] bg-[#0A0A0A] px-2.5 py-1 font-mono text-[10px] font-bold text-[#FAFAFA] hover:bg-[#141414] tabular-nums"
           >
             MISSIONS ({activeMissionsCount})
           </button>
           <span
             className={`flex items-center gap-1.5 rounded border px-2 py-1 font-mono text-[10px] font-bold ${
               online
-                ? "border-[#10e89b]/40 bg-[#10e89b]/10 text-[#10e89b]"
-                : "border-[#ffb020]/40 bg-[#ffb020]/10 text-[#ffb020]"
+                ? "border-[#525252] bg-[#0A0A0A] text-[#FAFAFA]"
+                : "border-[#262626] bg-[#0A0A0A] text-[#A1A1AA]"
             }`}
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-current shadow-[0_0_8px_currentColor]" />
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                online ? "bg-[#FFFFFF]" : "bg-[#525252]"
+              }`}
+            />
             <span className="hidden md:inline">{online ? "ONLINE" : "OFFLINE"}</span>
           </span>
         </div>
@@ -769,7 +773,7 @@ export default function CommandDeck() {
       <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
         <nav
           aria-label="N.O.V.A. Modules"
-          className={`flex shrink-0 flex-col items-center gap-1.5 border-r border-[#00f0ff]/15 bg-[#040a16]/90 py-3 transition-all duration-200 ${
+          className={`flex shrink-0 flex-col items-center gap-1.5 border-r border-[#262626] bg-[#000000] py-3 transition-all duration-200 ${
             railCollapsed ? "w-[54px] px-1" : "w-[82px] px-2"
           }`}
         >
@@ -783,8 +787,8 @@ export default function CommandDeck() {
                 title={`${item.label} [${item.keyHint}]`}
                 className={`relative flex w-full flex-col items-center gap-1 rounded-md border py-2.5 transition ${
                   active
-                    ? "border-[#00f0ff]/50 bg-[#00f0ff]/12 text-[#00f0ff] shadow-[0_0_14px_rgba(0,240,255,0.16)]"
-                    : "border-transparent text-[#6e8bad] hover:bg-[#00f0ff]/5 hover:text-white"
+                    ? "border-[#FFFFFF] bg-[#FFFFFF] text-[#000000]"
+                    : "border-transparent bg-transparent text-[#A1A1AA] hover:bg-[#141414] hover:text-[#FAFAFA]"
                 }`}
               >
                 <span className="text-base leading-none">{item.icon}</span>
@@ -795,32 +799,32 @@ export default function CommandDeck() {
             );
           })}
           <div className="flex-1" />
-          <div className="font-mono text-[9px] text-[#6e8bad] tabular-nums">{clock}</div>
+          <div className="font-mono text-[9px] text-[#A1A1AA] tabular-nums">{clock}</div>
         </nav>
 
-        <main className="nova-scroll min-h-0 min-w-0 flex-1 overflow-y-auto p-3">
+        <main className="nova-scroll min-h-0 min-w-0 flex-1 overflow-y-auto bg-[#000000] p-3">
           {/* 1. ACOUSTIC DECK */}
           {activeView === "acoustic" && (
             <div className="grid h-full min-h-0 gap-3 lg:grid-cols-[330px_1fr]">
               <section className="nova-panel flex flex-col gap-3 rounded-lg p-3.5">
-                <div className="flex items-center justify-between border-b border-[#00f0ff]/10 pb-2">
-                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#00f0ff]">
+                <div className="flex items-center justify-between border-b border-[#262626] pb-2">
+                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#FAFAFA]">
                     QUANTUM ACOUSTIC CORE
                   </span>
-                  <span className="font-mono text-[11px] text-[#6e8bad] tabular-nums">{audioDb} dB</span>
+                  <span className="font-mono text-[11px] text-[#A1A1AA] tabular-nums">{audioDb} dB</span>
                 </div>
-                <div className="relative flex flex-col items-center justify-center py-2">
+                <div className="relative flex flex-col items-center justify-center rounded-md bg-[#000000] py-2">
                   <NeuralCoreCanvas state={coreState} audioLevel={audioLevel} />
                   <div className="pointer-events-none absolute text-center">
-                    <div className="font-display text-sm font-extrabold tracking-[0.16em] text-white">
+                    <div className="font-display text-sm font-extrabold tracking-[0.16em] text-[#FAFAFA]">
                       {coreState.toUpperCase()}
                     </div>
-                    <div className="font-mono text-[9px] text-[#98b4d4]">
+                    <div className="font-mono text-[9px] text-[#A1A1AA]">
                       {online ? "HUB LINK READY" : "OFFLINE / LOCAL READY"}
                     </div>
                   </div>
                 </div>
-                <label className="cursor-pointer rounded-md border border-[#00f0ff]/60 bg-[#00f0ff]/15 px-3 py-2.5 text-center font-display text-[11px] font-bold tracking-[0.1em] text-white hover:bg-[#00f0ff]/25">
+                <label className="cursor-pointer rounded-md bg-[#FFFFFF] px-3 py-2.5 text-center font-display text-[11px] font-bold tracking-[0.1em] text-[#000000] hover:bg-[#E5E5E5]">
                   DECODE AUDIO FILE
                   <input
                     type="file"
@@ -835,18 +839,20 @@ export default function CommandDeck() {
                 </label>
                 <div>
                   <div className="mb-1 flex justify-between font-mono text-[10px] tabular-nums">
-                    <span className="text-[#6e8bad]">URGENCY INDEX</span>
-                    <span>{decodeData?.urgency_score ?? 0} / 100</span>
+                    <span className="text-[#A1A1AA]">URGENCY INDEX</span>
+                    <span className="text-[#FAFAFA]">{decodeData?.urgency_score ?? 0} / 100</span>
                   </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-white/10">
+                  <div className="h-2 overflow-hidden rounded-full bg-[#141414]">
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-[#10e89b] via-[#ffb020] to-[#ff2a5f] transition-all"
+                      className={`h-full rounded-full transition-all ${
+                        (decodeData?.urgency_score ?? 0) >= 75 ? "bg-[#EF4444]" : "bg-[#FFFFFF]"
+                      }`}
                       style={{ width: `${Math.min(100, decodeData?.urgency_score ?? 0)}%` }}
                     />
                   </div>
                 </div>
                 <div>
-                  <div className="mb-1.5 font-display text-[9px] tracking-[0.14em] text-[#6e8bad]">
+                  <div className="mb-1.5 font-display text-[9px] tracking-[0.14em] text-[#A1A1AA]">
                     ENVIRONMENTAL ACOUSTIC RADAR
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -857,8 +863,8 @@ export default function CommandDeck() {
                           key={ev}
                           className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
                             isHaz
-                              ? "border-[#ff2a5f] bg-[#ff2a5f]/20 text-[#ffd6e0]"
-                              : "border-[#00f0ff]/25 bg-[#00f0ff]/10 text-[#cffaff]"
+                              ? "border-[#EF4444] bg-[#EF4444]/15 text-[#FCA5A5]"
+                              : "border-[#262626] bg-[#141414] text-[#FAFAFA]"
                           }`}
                         >
                           {ev.toUpperCase()}
@@ -870,32 +876,32 @@ export default function CommandDeck() {
               </section>
 
               <section className="nova-panel flex min-h-0 flex-col gap-3 rounded-lg p-3.5">
-                <div className="flex items-center justify-between border-b border-[#00f0ff]/10 pb-2">
-                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#00f0ff]">
+                <div className="flex items-center justify-between border-b border-[#262626] pb-2">
+                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#FAFAFA]">
                     ROMAN URDU TELEPROMPTER
                   </span>
-                  <span className="rounded-full border border-[#00f0ff]/25 bg-[#00f0ff]/10 px-2.5 py-0.5 font-mono text-[10px] text-[#00f0ff] tabular-nums">
+                  <span className="rounded-full border border-[#262626] bg-[#141414] px-2.5 py-0.5 font-mono text-[10px] text-[#FAFAFA] tabular-nums">
                     LATIN ONLY · {decodeData ? `${decodeData.latency_ms}ms` : "--"}
                   </span>
                 </div>
 
                 <div
-                  className={`nova-scroll min-h-[120px] flex-1 overflow-y-auto rounded-md border border-[#00f0ff]/15 bg-[#040a16]/90 p-4 font-semibold leading-relaxed text-[#f4fbff] ${
+                  className={`nova-scroll min-h-[120px] flex-1 overflow-y-auto rounded-md border border-[#262626] bg-[#000000] p-4 font-semibold leading-relaxed text-[#FAFAFA] ${
                     largeCaptions ? "text-2xl" : "text-lg"
                   }`}
                 >
                   {decodeData?.roman_urdu_transcript ? (
                     decodeData.roman_urdu_transcript
                   ) : (
-                    <span className="text-sm font-normal text-[#98b4d4]">
+                    <span className="text-sm font-normal text-[#A1A1AA]">
                       Upload any Urdu/English audio clip to decode into Latin-script Roman Urdu, English translation, Aasan Khulasa bullets, acoustic hazard alerts, and one-tap spoken replies.
                     </span>
                   )}
                 </div>
 
                 {decodeData?.english_translation && (
-                  <div className="rounded-r border-l-2 border-[#6d7cff] bg-[#6d7cff]/10 px-3 py-2 text-sm text-[#cdd8ff]">
-                    <div className="font-display text-[9px] tracking-[0.14em] text-[#9eb0ff]">
+                  <div className="rounded-r border-l-2 border-[#FFFFFF] bg-[#141414] px-3 py-2 text-sm text-[#FAFAFA]">
+                    <div className="font-display text-[9px] tracking-[0.14em] text-[#A1A1AA]">
                       ENGLISH MIRROR
                     </div>
                     {decodeData.english_translation}
@@ -903,11 +909,11 @@ export default function CommandDeck() {
                 )}
 
                 <div className="grid gap-2.5 sm:grid-cols-2">
-                  <div className="rounded-md border border-[#00f0ff]/10 bg-[#060e1c]/80 p-3">
-                    <div className="mb-1.5 font-display text-[9px] tracking-[0.14em] text-[#6e8bad]">
+                  <div className="rounded-md border border-[#262626] bg-[#000000] p-3">
+                    <div className="mb-1.5 font-display text-[9px] tracking-[0.14em] text-[#A1A1AA]">
                       AASAN KHULASA
                     </div>
-                    <ul className={`space-y-1 text-[#e8f4ff] ${largeCaptions ? "text-base" : "text-sm"}`}>
+                    <ul className={`space-y-1 text-[#FAFAFA] ${largeCaptions ? "text-base" : "text-sm"}`}>
                       {(decodeData?.aasan_khulasa?.length
                         ? decodeData.aasan_khulasa
                         : ["Decoded action bullets appear here."]
@@ -916,35 +922,35 @@ export default function CommandDeck() {
                       ))}
                     </ul>
                   </div>
-                  <div className="rounded-md border border-[#00f0ff]/10 bg-[#060e1c]/80 p-3">
-                    <div className="mb-1.5 font-display text-[9px] tracking-[0.14em] text-[#6e8bad]">
+                  <div className="rounded-md border border-[#262626] bg-[#000000] p-3">
+                    <div className="mb-1.5 font-display text-[9px] tracking-[0.14em] text-[#A1A1AA]">
                       EXTRACTED ENTITIES
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {(decodeData?.entities?.length ? decodeData.entities : []).map((ent, i) => (
                         <span
                           key={i}
-                          className="rounded border border-[#6d7cff]/40 bg-[#6d7cff]/15 px-2 py-0.5 font-mono text-[10px] text-[#dce1ff]"
+                          className="rounded border border-[#262626] bg-[#141414] px-2 py-0.5 font-mono text-[10px] text-[#FAFAFA]"
                         >
                           {ent.category.toUpperCase()}: {ent.value}
                         </span>
                       ))}
                       {!decodeData?.entities?.length && (
-                        <span className="font-mono text-[10px] text-[#6e8bad]">NO ENTITIES YET</span>
+                        <span className="font-mono text-[10px] text-[#A1A1AA]">NO ENTITIES YET</span>
                       )}
                     </div>
                   </div>
                 </div>
 
-                <div className="rounded-md border border-[#00f0ff]/20 bg-[#050c1a]/90 p-3">
+                <div className="rounded-md border border-[#262626] bg-[#000000] p-3">
                   <div className="mb-2 flex items-center justify-between">
-                    <span className="font-display text-[9px] tracking-[0.14em] text-[#6e8bad]">
+                    <span className="font-display text-[9px] tracking-[0.14em] text-[#A1A1AA]">
                       ONE-TAP TTS / WEBSPEECH FALLBACK
                     </span>
                     <select
                       value={ttsVoice}
                       onChange={(e) => setTtsVoice(e.target.value)}
-                      className="rounded border border-[#00f0ff]/25 bg-[#02060f] px-2 py-0.5 font-mono text-[10px] text-[#00f0ff]"
+                      className="rounded border border-[#262626] bg-[#0A0A0A] px-2 py-0.5 font-mono text-[10px] text-[#FAFAFA]"
                     >
                       {["Kore", "Puck", "Fenrir", "Aoede", "Charon", "Zephyr"].map((v) => (
                         <option key={v} value={v}>
@@ -962,7 +968,7 @@ export default function CommandDeck() {
                         key={r}
                         type="button"
                         onClick={() => void handleSpeak(r)}
-                        className="rounded-full border border-[#00f0ff]/30 bg-[#00f0ff]/10 px-3 py-1 text-xs font-semibold text-[#e8f4ff] hover:border-[#00f0ff] hover:bg-[#00f0ff]/25"
+                        className="rounded-full border border-[#262626] bg-[#0A0A0A] px-3 py-1 text-xs font-semibold text-[#FAFAFA] hover:border-[#FFFFFF] hover:bg-[#141414]"
                       >
                         {r}
                       </button>
@@ -981,11 +987,11 @@ export default function CommandDeck() {
                       value={ttsText}
                       onChange={(e) => setTtsText(e.target.value)}
                       placeholder="Type Roman Urdu or English to speak aloud..."
-                      className="min-w-0 flex-1 rounded border border-[#00f0ff]/20 bg-[#02060f] px-3 py-1.5 text-sm text-white outline-none focus:border-[#00f0ff]"
+                      className="min-w-0 flex-1 rounded border border-[#262626] bg-[#0A0A0A] px-3 py-1.5 text-sm text-[#FAFAFA] placeholder-[#737373] outline-none focus:border-[#FFFFFF]"
                     />
                     <button
                       type="submit"
-                      className="rounded border border-[#00f0ff] bg-[#00f0ff]/20 px-3 py-1.5 font-display text-[10px] font-bold tracking-[0.1em] text-white hover:bg-[#00f0ff]/35"
+                      className="rounded bg-[#FFFFFF] px-3 py-1.5 font-display text-[10px] font-bold tracking-[0.1em] text-[#000000] hover:bg-[#E5E5E5]"
                     >
                       SPEAK
                     </button>
@@ -999,11 +1005,11 @@ export default function CommandDeck() {
           {activeView === "vision" && (
             <div className="grid gap-3 lg:grid-cols-2">
               <section className="nova-panel rounded-lg p-3.5">
-                <div className="mb-3 flex items-center justify-between border-b border-[#00f0ff]/10 pb-2">
-                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#00f0ff]">
+                <div className="mb-3 flex items-center justify-between border-b border-[#262626] pb-2">
+                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#FAFAFA]">
                     OPTICAL VISION CORTEX
                   </span>
-                  <label className="cursor-pointer rounded border border-[#00f0ff] bg-[#00f0ff]/15 px-3 py-1 font-mono text-[10px] font-bold text-white hover:bg-[#00f0ff]/30">
+                  <label className="cursor-pointer rounded bg-[#FFFFFF] px-3 py-1 font-mono text-[10px] font-bold text-[#000000] hover:bg-[#E5E5E5]">
                     UPLOAD IMAGE
                     <input
                       type="file"
@@ -1017,12 +1023,12 @@ export default function CommandDeck() {
                     />
                   </label>
                 </div>
-                <div className="flex h-[280px] items-center justify-center overflow-hidden rounded border border-[#00f0ff]/20 bg-[#02060d]">
+                <div className="flex h-[280px] items-center justify-center overflow-hidden rounded border border-[#262626] bg-[#000000]">
                   {visionPreview ? (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img src={visionPreview} alt="Scan target" className="h-full w-full object-contain" />
                   ) : (
-                    <span className="font-mono text-xs text-[#6e8bad]">
+                    <span className="font-mono text-xs text-[#A1A1AA]">
                       UPLOAD PHOTO, BILL, SIGN, OR SCREENSHOT
                     </span>
                   )}
@@ -1031,33 +1037,33 @@ export default function CommandDeck() {
                   value={visionPrompt}
                   onChange={(e) => setVisionPrompt(e.target.value)}
                   placeholder="Optional directive (e.g., 'Is bill ki total amount aur due date parho')"
-                  className="mt-3 w-full rounded border border-[#00f0ff]/20 bg-[#02060f] px-3 py-2 text-sm text-white outline-none focus:border-[#00f0ff]"
+                  className="mt-3 w-full rounded border border-[#262626] bg-[#000000] px-3 py-2 text-sm text-[#FAFAFA] placeholder-[#737373] outline-none focus:border-[#FFFFFF]"
                 />
               </section>
 
               <section className="nova-panel flex flex-col gap-3 rounded-lg p-3.5">
-                <div className="flex items-center justify-between border-b border-[#00f0ff]/10 pb-2">
-                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#00f0ff]">
+                <div className="flex items-center justify-between border-b border-[#262626] pb-2">
+                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#FAFAFA]">
                     OCR &amp; HAZARD READOUT
                   </span>
-                  <span className="font-mono text-[10px] text-[#00f0ff] tabular-nums">
+                  <span className="font-mono text-[10px] text-[#A1A1AA] tabular-nums">
                     {visionData ? `${visionData.latency_ms} ms` : "-- ms"}
                   </span>
                 </div>
-                <div className="rounded border border-[#00f0ff]/15 bg-[#040a16]/90 p-3 text-sm text-[#f4fbff]">
+                <div className="rounded border border-[#262626] bg-[#000000] p-3 text-sm text-[#FAFAFA]">
                   {visionData?.roman_urdu_summary ?? "No visual frame scanned yet."}
                 </div>
-                <pre className="nova-scroll max-h-36 overflow-y-auto whitespace-pre-wrap rounded border border-[#00f0ff]/10 bg-[#02060d] p-3 font-mono text-xs text-[#c7f2ff]">
+                <pre className="nova-scroll max-h-36 overflow-y-auto whitespace-pre-wrap rounded border border-[#262626] bg-[#000000] p-3 font-mono text-xs text-[#FAFAFA]">
                   {visionData?.extracted_text || "No OCR text extracted."}
                 </pre>
                 <div className="flex flex-wrap gap-1.5">
                   {(visionData?.hazards ?? []).map((h) => (
-                    <span key={h} className="rounded border border-[#ff2a5f] bg-[#ff2a5f]/20 px-2 py-0.5 font-mono text-[10px] text-[#ffd6e0]">
+                    <span key={h} className="rounded border border-[#EF4444] bg-[#EF4444]/15 px-2 py-0.5 font-mono text-[10px] text-[#FCA5A5]">
                       HAZARD: {h}
                     </span>
                   ))}
                   {(visionData?.detected_objects ?? []).map((o) => (
-                    <span key={o} className="rounded border border-[#00f0ff]/30 bg-[#00f0ff]/10 px-2 py-0.5 font-mono text-[10px] text-[#cffaff]">
+                    <span key={o} className="rounded border border-[#262626] bg-[#141414] px-2 py-0.5 font-mono text-[10px] text-[#FAFAFA]">
                       {o}
                     </span>
                   ))}
@@ -1069,8 +1075,8 @@ export default function CommandDeck() {
           {/* 3. MEMORY DECK */}
           {activeView === "memory" && (
             <section className="nova-panel flex h-full min-h-0 flex-col gap-3 rounded-lg p-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#00f0ff]/10 pb-2">
-                <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#00f0ff]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262626] pb-2">
+                <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#FAFAFA]">
                   EPISODIC MEMORY VAULT ({episodes.length})
                 </span>
                 <form
@@ -1084,11 +1090,11 @@ export default function CommandDeck() {
                     value={memoryQuery}
                     onChange={(e) => setMemoryQuery(e.target.value)}
                     placeholder="Search Roman Urdu & English..."
-                    className="rounded border border-[#00f0ff]/25 bg-[#02060f] px-2.5 py-1 text-xs text-white outline-none focus:border-[#00f0ff]"
+                    className="rounded border border-[#262626] bg-[#000000] px-2.5 py-1 text-xs text-[#FAFAFA] placeholder-[#737373] outline-none focus:border-[#FFFFFF]"
                   />
                   <button
                     type="submit"
-                    className="rounded border border-[#00f0ff]/60 bg-[#00f0ff]/15 px-2.5 py-1 font-mono text-[10px] font-bold text-[#00f0ff]"
+                    className="rounded bg-[#FFFFFF] px-2.5 py-1 font-mono text-[10px] font-bold text-[#000000] hover:bg-[#E5E5E5]"
                   >
                     SEARCH
                   </button>
@@ -1098,7 +1104,7 @@ export default function CommandDeck() {
                       setMemoryQuery("");
                       void loadMemory(hubUrl, authToken, "");
                     }}
-                    className="rounded border border-white/15 px-2 py-1 font-mono text-[10px] text-[#98b4d4]"
+                    className="rounded border border-[#262626] bg-[#0A0A0A] px-2 py-1 font-mono text-[10px] text-[#FAFAFA] hover:bg-[#141414]"
                   >
                     ALL
                   </button>
@@ -1106,32 +1112,32 @@ export default function CommandDeck() {
               </div>
               <div className="nova-scroll grid flex-1 gap-2.5 overflow-y-auto sm:grid-cols-2">
                 {episodes.length === 0 ? (
-                  <p className="text-sm text-[#6e8bad]">
+                  <p className="text-sm text-[#A1A1AA]">
                     {online ? "No matching memories found." : "Connect Hub to inspect the SQLite Neural Vault."}
                   </p>
                 ) : (
                   episodes.map((ep) => (
                     <div
                       key={ep.id}
-                      className={`rounded-md border border-[#00f0ff]/15 bg-[#050d1c]/90 p-3 ${
-                        ep.pinned ? "border-l-2 border-l-[#ffb020]" : ""
+                      className={`rounded-md border border-[#262626] bg-[#000000] p-3 ${
+                        ep.pinned ? "border-l-2 border-l-[#FFFFFF]" : ""
                       }`}
                     >
-                      <div className="mb-1 flex justify-between font-mono text-[9px] text-[#6e8bad] tabular-nums">
+                      <div className="mb-1 flex justify-between font-mono text-[9px] text-[#A1A1AA] tabular-nums">
                         <span>{(ep.source_type ?? "audio").toUpperCase()} · URG {ep.urgency_score ?? 0}</span>
                         <span>{ep.metadata?.platform ?? ""}</span>
                       </div>
-                      <div className="text-sm font-semibold text-[#eef7ff]">
+                      <div className="text-sm font-semibold text-[#FAFAFA]">
                         {ep.transcript ?? ep.content}
                       </div>
                       {ep.english_translation && (
-                        <div className="mt-1 text-xs text-[#98b4d4]">{ep.english_translation}</div>
+                        <div className="mt-1 text-xs text-[#A1A1AA]">{ep.english_translation}</div>
                       )}
                       <div className="mt-2 flex gap-1.5">
                         <button
                           type="button"
                           onClick={() => void handleSpeak(ep.transcript ?? ep.summary ?? "")}
-                          className="rounded border border-[#00f0ff]/25 px-2 py-0.5 font-mono text-[10px] text-[#00f0ff]"
+                          className="rounded bg-[#FFFFFF] px-2 py-0.5 font-mono text-[10px] font-bold text-[#000000] hover:bg-[#E5E5E5]"
                         >
                           SPEAK
                         </button>
@@ -1144,7 +1150,7 @@ export default function CommandDeck() {
                             });
                             void loadMemory(hubUrl, authToken, memoryQuery);
                           }}
-                          className="rounded border border-white/15 px-2 py-0.5 font-mono text-[10px] text-[#98b4d4]"
+                          className="rounded border border-[#262626] bg-[#0A0A0A] px-2 py-0.5 font-mono text-[10px] text-[#FAFAFA] hover:bg-[#141414]"
                         >
                           {ep.pinned ? "UNPIN" : "PIN"}
                         </button>
@@ -1159,11 +1165,11 @@ export default function CommandDeck() {
           {/* 4. AGENT DECK */}
           {activeView === "agent" && (
             <section className="nova-panel flex h-full min-h-0 flex-col gap-3 rounded-lg p-3.5">
-              <div className="flex items-center justify-between border-b border-[#00f0ff]/10 pb-2">
-                <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#00f0ff]">
+              <div className="flex items-center justify-between border-b border-[#262626] pb-2">
+                <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#FAFAFA]">
                   AUTONOMOUS AGENT TERMINAL
                 </span>
-                <span className="font-mono text-[10px] text-[#98b4d4]">
+                <span className="font-mono text-[10px] text-[#A1A1AA]">
                   {providerLabel} · SSE
                 </span>
               </div>
@@ -1175,12 +1181,12 @@ export default function CommandDeck() {
                       m.role === "user" ? "self-end items-end" : "self-start"
                     }`}
                   >
-                    <span className="mb-1 font-mono text-[9px] text-[#6e8bad]">{m.meta}</span>
+                    <span className="mb-1 font-mono text-[9px] text-[#A1A1AA]">{m.meta}</span>
                     <div
                       className={`whitespace-pre-wrap rounded-lg border px-3.5 py-2 text-sm leading-relaxed ${
                         m.role === "user"
-                          ? "border-[#00f0ff]/40 bg-[#00f0ff]/12 text-white"
-                          : "border-[#6d7cff]/30 bg-[#0b162d]/90 text-[#e4f1ff]"
+                          ? "border-[#FFFFFF] bg-[#FFFFFF] text-[#000000]"
+                          : "border-[#262626] bg-[#141414] text-[#FAFAFA]"
                       }`}
                     >
                       {m.text || "..."}
@@ -1189,17 +1195,17 @@ export default function CommandDeck() {
                 ))}
               </div>
               <form onSubmit={handleSendChat} className="flex items-center gap-2">
-                <span className="font-mono text-sm font-bold text-[#00f0ff]">&gt;_</span>
+                <span className="font-mono text-sm font-bold text-[#FAFAFA]">&gt;_</span>
                 <input
                   value={chatInput}
                   onChange={(e) => setChatInput(e.target.value)}
                   placeholder="Enter command or query for N.O.V.A...."
-                  className="min-w-0 flex-1 rounded border border-[#00f0ff]/25 bg-[#02060f] px-3 py-2 text-sm text-white outline-none focus:border-[#00f0ff]"
+                  className="min-w-0 flex-1 rounded border border-[#262626] bg-[#000000] px-3 py-2 text-sm text-[#FAFAFA] placeholder-[#737373] outline-none focus:border-[#FFFFFF]"
                 />
                 <button
                   type="submit"
                   disabled={chatBusy}
-                  className="rounded border border-[#00f0ff] bg-[#00f0ff]/20 px-4 py-2 font-display text-[10px] font-bold tracking-[0.12em] text-white disabled:opacity-40"
+                  className="rounded bg-[#FFFFFF] px-4 py-2 font-display text-[10px] font-bold tracking-[0.12em] text-[#000000] hover:bg-[#E5E5E5] disabled:opacity-40"
                 >
                   TRANSMIT
                 </button>
@@ -1211,33 +1217,33 @@ export default function CommandDeck() {
           {activeView === "mesh" && (
             <div className="grid gap-3 lg:grid-cols-2">
               <section className="nova-panel rounded-lg p-3.5">
-                <div className="mb-3 flex items-center justify-between border-b border-[#00f0ff]/10 pb-2">
-                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#00f0ff]">
+                <div className="mb-3 flex items-center justify-between border-b border-[#262626] pb-2">
+                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#FAFAFA]">
                     SPOKE MESH ({spokes.length})
                   </span>
                 </div>
                 <div className="space-y-2">
                   {spokes.length === 0 ? (
-                    <p className="text-xs text-[#6e8bad]">No connected spokes yet.</p>
+                    <p className="text-xs text-[#A1A1AA]">No connected spokes yet.</p>
                   ) : (
                     spokes.map((s) => (
                       <div
                         key={s.spoke_id}
-                        className="flex items-center justify-between rounded border border-[#10e89b]/25 bg-[#050d1c]/90 p-2.5"
+                        className="flex items-center justify-between rounded border border-[#262626] bg-[#000000] p-2.5"
                       >
                         <div>
-                          <div className="font-display text-[11px] text-white">{s.name}</div>
-                          <div className="font-mono text-[10px] text-[#6e8bad]">{s.spoke_id}</div>
+                          <div className="font-display text-[11px] text-[#FAFAFA]">{s.name}</div>
+                          <div className="font-mono text-[10px] text-[#A1A1AA]">{s.spoke_id}</div>
                         </div>
-                        <span className="rounded-full border border-[#10e89b]/35 bg-[#10e89b]/10 px-2 py-0.5 font-mono text-[10px] text-[#10e89b]">
+                        <span className="rounded-full border border-[#525252] bg-[#141414] px-2 py-0.5 font-mono text-[10px] text-[#FAFAFA]">
                           {(s.state ?? "online").toUpperCase()}
                         </span>
                       </div>
                     ))
                   )}
                 </div>
-                <div className="mt-4 border-t border-[#00f0ff]/10 pt-3">
-                  <div className="mb-2 font-display text-[9px] tracking-[0.14em] text-[#6e8bad]">
+                <div className="mt-4 border-t border-[#262626] pt-3">
+                  <div className="mb-2 font-display text-[9px] tracking-[0.14em] text-[#A1A1AA]">
                     REMOTE OS DISPATCH (GATED)
                   </div>
                   <div className="grid grid-cols-3 gap-2">
@@ -1253,7 +1259,7 @@ export default function CommandDeck() {
                         key={cmd}
                         type="button"
                         onClick={() => void dispatchCommand(cmd, false)}
-                        className="rounded border border-[#00f0ff]/25 bg-[#0a162c] py-2 font-mono text-[10px] font-semibold text-[#e8f4ff] hover:border-[#00f0ff] hover:text-[#00f0ff]"
+                        className="rounded border border-[#262626] bg-[#0A0A0A] py-2 font-mono text-[10px] font-semibold text-[#FAFAFA] hover:border-[#FFFFFF] hover:bg-[#141414]"
                       >
                         {label}
                       </button>
@@ -1263,11 +1269,11 @@ export default function CommandDeck() {
               </section>
 
               <section className="nova-panel rounded-lg p-3.5">
-                <div className="mb-3 flex items-center justify-between border-b border-[#00f0ff]/10 pb-2">
-                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#00f0ff]">
+                <div className="mb-3 flex items-center justify-between border-b border-[#262626] pb-2">
+                  <span className="font-display text-[11px] font-bold tracking-[0.14em] text-[#FAFAFA]">
                     HOST TELEMETRY
                   </span>
-                  <span className="font-mono text-[10px] text-[#6e8bad]">
+                  <span className="font-mono text-[10px] text-[#A1A1AA]">
                     {telemetry?.host_os ?? "HUB"}
                   </span>
                 </div>
@@ -1280,11 +1286,11 @@ export default function CommandDeck() {
                     ["AVG LATENCY", telemetry?.avg_latency_ms ? `${telemetry.avg_latency_ms} ms` : "--"],
                     ["SPOKES", telemetry?.connected_spokes ?? 0],
                   ].map(([k, v]) => (
-                    <div key={String(k)} className="rounded border border-[#00f0ff]/15 bg-[#050d1c]/90 p-3">
-                      <div className="font-display text-[9px] tracking-[0.12em] text-[#6e8bad]">
+                    <div key={String(k)} className="rounded border border-[#262626] bg-[#000000] p-3">
+                      <div className="font-display text-[9px] tracking-[0.12em] text-[#A1A1AA]">
                         {k}
                       </div>
-                      <div className="mt-1 font-mono text-xl font-bold text-[#00f0ff] tabular-nums">
+                      <div className="mt-1 font-mono text-xl font-bold text-[#FAFAFA] tabular-nums">
                         {v}
                       </div>
                     </div>
@@ -1298,7 +1304,7 @@ export default function CommandDeck() {
           {activeView === "adapt" && (
             <div className="grid gap-3 lg:grid-cols-2">
               <section className="nova-panel rounded-lg p-3.5">
-                <div className="mb-3 border-b border-[#00f0ff]/10 pb-2 font-display text-[11px] font-bold tracking-[0.14em] text-[#00f0ff]">
+                <div className="mb-3 border-b border-[#262626] pb-2 font-display text-[11px] font-bold tracking-[0.14em] text-[#FAFAFA]">
                   ADAPTIVE LEXICON CORRECTION
                 </div>
                 <form onSubmit={handleSaveCorrection} className="space-y-2.5">
@@ -1306,50 +1312,50 @@ export default function CommandDeck() {
                     value={corrWrong}
                     onChange={(e) => setCorrWrong(e.target.value)}
                     placeholder="Heard / incorrect term"
-                    className="w-full rounded border border-[#00f0ff]/25 bg-[#02060f] px-3 py-2 text-sm text-white outline-none focus:border-[#00f0ff]"
+                    className="w-full rounded border border-[#262626] bg-[#000000] px-3 py-2 text-sm text-[#FAFAFA] placeholder-[#737373] outline-none focus:border-[#FFFFFF]"
                   />
                   <input
                     value={corrRight}
                     onChange={(e) => setCorrRight(e.target.value)}
                     placeholder="Preferred Roman Urdu / English term"
-                    className="w-full rounded border border-[#00f0ff]/25 bg-[#02060f] px-3 py-2 text-sm text-white outline-none focus:border-[#00f0ff]"
+                    className="w-full rounded border border-[#262626] bg-[#000000] px-3 py-2 text-sm text-[#FAFAFA] placeholder-[#737373] outline-none focus:border-[#FFFFFF]"
                   />
                   <button
                     type="submit"
-                    className="rounded border border-[#00f0ff] bg-[#00f0ff]/20 px-4 py-2 font-display text-[10px] font-bold tracking-[0.1em] text-white"
+                    className="rounded bg-[#FFFFFF] px-4 py-2 font-display text-[10px] font-bold tracking-[0.1em] text-[#000000] hover:bg-[#E5E5E5]"
                   >
                     SAVE CORRECTION
                   </button>
-                  {adaptStatus && <div className="font-mono text-xs text-[#10e89b]">{adaptStatus}</div>}
+                  {adaptStatus && <div className="font-mono text-xs text-[#FAFAFA]">{adaptStatus}</div>}
                 </form>
               </section>
 
               <section className="nova-panel rounded-lg p-3.5">
-                <div className="mb-3 border-b border-[#00f0ff]/10 pb-2 font-display text-[11px] font-bold tracking-[0.14em] text-[#00f0ff]">
+                <div className="mb-3 border-b border-[#262626] pb-2 font-display text-[11px] font-bold tracking-[0.14em] text-[#FAFAFA]">
                   PROVIDER &amp; POLICY STATUS
                 </div>
                 <dl className="space-y-2 font-mono text-xs">
                   <div className="flex justify-between">
-                    <dt className="text-[#6e8bad]">HUB ENDPOINT</dt>
-                    <dd className="text-[#e8f4ff]">{hubUrl}</dd>
+                    <dt className="text-[#A1A1AA]">HUB ENDPOINT</dt>
+                    <dd className="text-[#FAFAFA]">{hubUrl}</dd>
                   </div>
                   <div className="flex justify-between">
-                    <dt className="text-[#6e8bad]">ACTIVE PROVIDER</dt>
-                    <dd className="text-[#00f0ff]">{providerLabel}</dd>
+                    <dt className="text-[#A1A1AA]">ACTIVE PROVIDER</dt>
+                    <dd className="text-[#FAFAFA]">{providerLabel}</dd>
                   </div>
                   <div className="flex justify-between">
-                    <dt className="text-[#6e8bad]">ACTIVE MODEL</dt>
-                    <dd className="text-[#e8f4ff]">{health?.model ?? "offline"}</dd>
+                    <dt className="text-[#A1A1AA]">ACTIVE MODEL</dt>
+                    <dd className="text-[#FAFAFA]">{health?.model ?? "offline"}</dd>
                   </div>
                   <div className="flex justify-between">
-                    <dt className="text-[#6e8bad]">AUTH REQUIRED</dt>
-                    <dd className={health?.policy?.auth_enabled ? "text-[#10e89b]" : "text-[#ffb020]"}>
+                    <dt className="text-[#A1A1AA]">AUTH REQUIRED</dt>
+                    <dd className="text-[#FAFAFA]">
                       {health?.policy?.auth_enabled ? "YES (BEARER/WS)" : "OPEN LOOPBACK"}
                     </dd>
                   </div>
                   <div className="flex justify-between">
-                    <dt className="text-[#6e8bad]">MEMORY ENGINE</dt>
-                    <dd className="text-[#e8f4ff]">{health?.memory_engine ?? "sqlite-hybrid-vector"}</dd>
+                    <dt className="text-[#A1A1AA]">MEMORY ENGINE</dt>
+                    <dd className="text-[#FAFAFA]">{health?.memory_engine ?? "sqlite-hybrid-vector"}</dd>
                   </div>
                 </dl>
               </section>
@@ -1370,7 +1376,7 @@ export default function CommandDeck() {
       />
 
       {toast && (
-        <div className="fixed bottom-4 left-1/2 z-[95] -translate-x-1/2 rounded-md border border-[#00f0ff] bg-[#061024]/95 px-4 py-2 font-mono text-xs text-[#e8f8ff] shadow-[0_0_24px_rgba(0,240,255,0.3)]">
+        <div className="fixed bottom-4 left-1/2 z-[95] -translate-x-1/2 rounded-md border border-[#525252] bg-[#0A0A0A] px-4 py-2 font-mono text-xs text-[#FAFAFA]">
           {toast}
         </div>
       )}
