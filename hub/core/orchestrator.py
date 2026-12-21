@@ -10,6 +10,7 @@ from .brain import (
     SpeakerProfile,
 )
 from .compliance import redact_sensitive_info, strip_sensitive_fields
+from .learning import AdaptiveLearner
 from .memory import EpisodicMemoryStore
 from .missions import MissionQueueStore
 from .policy import (
@@ -58,6 +59,7 @@ class TelemetryResponse(BaseModel):
     created_missions: list[dict[str, Any]] = Field(default_factory=list)
     policy_flags: list[str] = Field(default_factory=list)
     command_confirmation_required: bool = False
+    pending_command: str = "none"
 
 
 class VisionTelemetryResponse(BaseModel):
@@ -90,12 +92,14 @@ class NovaOrchestrator:
         missions: Optional[MissionQueueStore] = None,
         mesh: Optional[SpokeMeshManager] = None,
         telemetry: Optional[SystemTelemetryMonitor] = None,
+        learner: Optional[AdaptiveLearner] = None,
     ):
         self.brain = brain
         self.memory = memory
         self.missions = missions or MissionQueueStore()
         self.mesh = mesh or SpokeMeshManager()
         self.telemetry = telemetry or SystemTelemetryMonitor()
+        self.learner = learner
 
     async def execute_audio_pipeline(
         self,
@@ -149,11 +153,17 @@ class NovaOrchestrator:
         clean_replies = redacted_replies
 
         cmd_decision = evaluate_device_command(decoded.device_command, confirmed=False)
-        effective_command = cmd_decision.command if cmd_decision.allowed else "none"
+        # SECURITY: only fully-approved commands are exposed as `spoke_command`.
+        # A held high-impact command (e.g. go_home/lock_screen/flash_alert) must
+        # NEVER be sent back to a spoke/HUD as executable before confirmation;
+        # it is surfaced via `pending_command` + command_confirmation_request.
+        effective_command = cmd_decision.command if cmd_decision.approved else "none"
+        pending_command = "none"
         if not cmd_decision.allowed:
             policy_flags.append("disallowed_command_blocked")
         elif cmd_decision.requires_confirmation and not cmd_decision.approved:
             policy_flags.append("command_confirmation_required")
+            pending_command = cmd_decision.command
 
         related_memories = await self.memory.search(clean_transcript, limit=3)
         latency = int((time.perf_counter() - t0) * 1000)
@@ -223,12 +233,14 @@ class NovaOrchestrator:
             created_missions=created_missions,
             policy_flags=policy_flags,
             command_confirmation_required=cmd_decision.requires_confirmation and not cmd_decision.approved,
+            pending_command=pending_command,
         )
 
         # Broadcast redacted telemetry event across all HUD dashboards & spokes
         await self.mesh.broadcast({"type": "decode_broadcast", "payload": strip_sensitive_fields(response.model_dump())})
 
-        # Policy-gated OS command dispatch
+        # Policy-gated OS command dispatch (only low-impact, already-approved
+        # commands reach here; the mesh re-validates the allowlist itself).
         if cmd_decision.approved:
             await self.mesh.dispatch_command(cmd_decision.command, args={"source_episode": ep_id})
         elif cmd_decision.requires_confirmation and not cmd_decision.approved:
@@ -387,6 +399,10 @@ class NovaOrchestrator:
                 seen.add(item["id"])
                 merged_mem.append(item)
         mem_ctx = "\n".join(f"- [{m['metadata']['platform']}] {m['transcript']} (Summary: {m['summary']})" for m in merged_mem[:5])
+        if self.learner is not None:
+            learner_ctx = await self.learner.prompt_context()
+            if learner_ctx:
+                mem_ctx = (mem_ctx + "\n\n" + learner_ctx).strip()
 
         active_missions = await self.missions.list_missions(status="active", limit=6)
         missions_ctx = "\n".join(f"- ({m['priority'].upper()}) {m['title']} {m['due_hint']}" for m in active_missions)

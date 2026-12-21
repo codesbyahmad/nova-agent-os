@@ -1,117 +1,155 @@
 # CLAUDE.md — Repository Guide for AI Coding Agents
 
-This file gives AI coding agents (Claude, Cursor, etc.) the full context needed to work safely in this repository. Keep it in sync with the code.
+This file gives AI coding agents (Claude, Cursor, etc.) the full context needed to work safely in this repository. Keep it in sync with the code (`AGENTS.md` and `CLAUDE.md` are mirrors — update both).
 
-## Project: N.O.V.A. Agent OS
+## Project: N.O.V.A. Agent OS v5.0 — HYPERION
 
 A local-first, Windows-based personal assistant ("Agent OS"). It has:
 
-- A **Neural Hub** (FastAPI + uvicorn) that decodes spoken Urdu/English audio via Google Gemini and exposes REST + WebSocket APIs.
-- A transparent **Windows HUD** (PyQt6) — a 270×270 robot window that peeks toward the nearest screen edge after ~5 s idle and restores on hover/interaction.
-- **Mobile spokes**: an Android floating overlay (`spoke_mobile/android/`) and an iOS setup guide (`spoke_mobile/ios_shortcut_guide.md`).
-- A **watchdog** (`startup_watchdog.py`) that starts the Hub and HUD hidden at login.
-- Episodic memory (ChromaDB), adaptive learning (vocabulary corrections / feedback scoring), tasks & sentinel alerts with P1_CRITICAL / P2_ACTION / P3_ARCHIVE prioritization, approval-gated actions, and UOL SLATE deadline import (ICS + notes).
+- A **Neural Hub** (FastAPI + uvicorn, `hub/main.py`) exposing REST + WebSocket APIs. It owns all model-provider calls and exposes a browser **Command Deck** (`hub/static/`).
+- A **Provider layer** (`hub/core/providers/`) — abstract `ModelProvider` with `GeminiProvider` (`google-genai`: audio, vision, TTS, live) and `DeepSeekProvider` (OpenAI-compatible `httpx`: chat, optional vision). `ProviderRouter` maps tiers `fast`/`balanced`/`tactical`/`max` to `(provider, model)` with capability filtering and graceful fallback. DeepSeek is the default text provider when configured; otherwise Gemini (default `gemini-3.5-flash-lite`).
+- A **transparent Windows HUD** (PyQt6, `spoke_windows/nova_hud.py`) — a frameless, always-on-top, translucent dark-glass overlay (384×344) docked bottom-right of `QScreen.availableGeometry()`. Ten focusable controls in one `QGridLayout` (`SYS`, `SCAN`, `MIC`, `TASKS`, `VOL+`, `VOL-`, `PURGE`, `HOME`, `PATROL`, `CORRECT`), rounded-region mask for click-through corners, procedural multi-state orb, background WS reconnect with backoff, dark approval card with countdown, inline correction form, drag/snap/position persistence (`runtime/hud_position.json`), idle peek/patrol. Must not import any Gemini/AI SDK.
+- A **Windows OS spoke** (`spokes/windows_spoke.py`) — WebSocket client with reconnect backoff, optional mic streaming, and policy-gated command execution.
+- **Mobile spokes**: Android floating overlay (`spoke_mobile/android/`) and iOS setup guide (`spoke_mobile/ios_shortcut_guide.md`).
+- A **single-command launcher** (`scripts/nova_launcher.py`, wrapped by `start_nova.bat`, `start_nova.ps1`, `start_nova_all.bat`) with `start|stop|status|restart|watch`, stale-lock cleanup, N.O.V.A.-aware port-clash detection, hidden Hub start + `/health` wait + HUD start, optional browser open (`--browser` / `NOVA_OPEN_BROWSER=1`). `startup_watchdog.py` delegates to `nova_launcher.py watch` while keeping compat helpers.
+- **State**: episodic memory SQLite vault (`nova_neural_vault.db`, optional ChromaDB mirror), mission queue, adaptive learning (`nova_learning.json`), SLATE store (`slate_sync.py`), plus legacy JSON files removed by purge.
+- **Security**: `NOVA_ACCESS_TOKEN` enforced on every `/api/*` route and WebSocket when set; localhost-only CORS; upload/schema validation; single OS-command choke point (`hub/core/command_executor.py`). Browser Command Deck supports `#token=`/`?token=` → `localStorage` → Bearer header + WS `?token=` + AUTH modal.
+
+See `ARCHITECTURE.md` for the Control Plane vs Runtime Plane breakdown.
 
 ## Tech stack
 
 - Python 3.11 (venv: `C:\Users\Dell\nova_agent_os\hub\venv\Scripts\python.exe`)
-- FastAPI, uvicorn, pydantic, python-multipart, websockets
-- `google-genai` — the default model is **`gemini-3.5-flash-lite`** (set via `GEMINI_MODEL` or the built-in default in `hub/core/brain.py`)
-- chromadb (episodic memory persistence)
-- PyQt6 (Windows HUD), icalendar (SLATE ICS import)
-- pytest / FastAPI `TestClient` for tests (run with `hub\venv\Scripts\python.exe -m pytest`)
+- FastAPI, uvicorn, pydantic v2, python-multipart, websockets, httpx
+- `google-genai` (only inside `hub/core/providers/gemini_provider.py`, lazily imported) — Gemini default model is **`gemini-3.5-flash-lite`** (`GEMINI_MODEL` or `GEMINI_DEFAULT_MODEL` in `hub/core/providers/router.py`)
+- DeepSeek via OpenAI-compatible `/chat/completions` over `httpx` — default model **`deepseek-v4.1-flash-free`** (`DEEPSEEK_MODEL`); env: `DEEPSEEK_API_KEY`, `DEEPSEEK_BASE_URL` / `OPENCODE_BASE_URL`, `DEEPSEEK_MODEL_{FAST,BALANCED,TACTICAL,MAX}`, `DEEPSEEK_TIMEOUT`, `DEEPSEEK_SUPPORTS_VISION`, `NOVA_MODEL_PROVIDER=auto|deepseek|gemini`
+- chromadb (optional episodic mirror; SQLite hybrid vector search is the primary vault)
+- PyQt6 + PyAudioWPatch + pycaw/comtypes/pyautogui (HUD / Windows spoke), icalendar (SLATE store)
+- pytest + FastAPI `TestClient` (no `pytest-asyncio`; tests use `asyncio.run` and mocks only)
 
 ## Repository layout
 
 ```text
-C:\Users\Dell\nova_agent_os\
-  CLAUDE.md / AGENTS.md   — this guide (mirrors)
-  startup_watchdog.py       — watchdog: starts Hub (hidden uvicorn) and HUD (pythonw)
-  README.md
+C:\Users\Dell\Documents\nova_agent_os\nova_agent_os\
+  AGENTS.md / CLAUDE.md     — this guide (mirrors)
+  README.md                 — user quick start, DeepSeek/OpenCode env, HUD launch
+  ARCHITECTURE.md           — Control Plane vs Runtime Plane, data flows, invariants
+  .env.example              — template for hub/.env (copy to hub/.env)
+  startup_watchdog.py       — login supervisor: delegates to nova_launcher.py watch (compat helpers kept)
+  start_nova.bat / .ps1     — wrappers for `nova_launcher.py start`
+  start_nova_all.bat        — wrapper for `nova_launcher.py start --browser`
+  pytest.ini                — testpaths = tests, excludes tests/legacy
   hub/
-    main.py                 — FastAPI app + all API routes + WebSocket /ws/audio
-    requirements.txt
-    render.yaml
-    .env                    — GEMINI_API_KEY, GEMINI_MODEL, HUB_HOST/HUB_PORT, CHROMA_DIR, NOVA_ACCESS_TOKEN
+    main.py                 — FastAPI app, auth middleware, CORS, all REST routes + WS channels
+    requirements.txt        — fastapi, uvicorn, pydantic, google-genai, httpx, chromadb, ...
+    static/                 — Command Deck frontend (index.html, app.js, core_canvas.js, styles.css)
     core/
-      brain.py              — Gemini inference (default model: gemini-3.5-flash-lite), audio container sniffing
-      orchestrator.py       — audio pipeline (context → infer → redact → store episode → respond)
-      memory.py             — ChromaDB episodic store
-      learning.py           — AdaptiveLearner (corrections, feedback scoring, prompt context)
-      compliance.py         — PII redaction / credential stripping / purge helper
-      slate_sync.py        — SlateStore (ICS import, notes, deadline listing)
-    nova_memory_db/         — ChromaDB persistence (gitignored)
-    runtime/                — hub PID lock (gitignored)
-    nova_tasks.json         — persisted tasks (gitignored)
-    nova_alerts.json        — persisted sentinel alerts (gitignored)
-    nova_actions.json       — persisted actions, keyed by action_id (gitignored)
+      __init__.py           — lazy re-exports (PEP 562) so importing core never pulls AI SDKs
+      providers/
+        base.py             — ModelProvider ABC, ModelRoute, provider errors, JSON helpers
+        gemini_provider.py  — google-genai wrapper (audio, vision, TTS, live, chat)
+        deepseek_provider.py— httpx OpenAI-compatible client (chat, SSE stream, optional vision)
+        router.py           — ProviderRouter: env config, tier tables, capabilities, fallback
+      brain.py              — provider-agnostic NeuralAudioBrain facade, Pydantic schemas, prompts, audio sniffing
+      orchestrator.py       — audio/vision/chat/TTS pipelines, pending_command, learner context
+      policy.py             — token verification, command allowlist/high-impact, Roman Urdu validation, model resolution facade
+      command_executor.py   — single OS command choke point (allowlist + literal confirmation + args + Win32/Null backend)
+      spokes.py             — SpokeMeshManager (policy-gated dispatch_command), SystemTelemetryMonitor
+      memory.py             — EpisodicMemoryStore (SQLite hybrid vector vault + optional ChromaDB mirror, purge_all)
+      missions.py           — MissionQueueStore (same SQLite DB, purge_all)
+      learning.py           — LearningStore / AdaptiveLearner (NOVA_LEARNING_FILE)
+      compliance.py         — PII/credential redaction, strip_sensitive_fields, purge_persisted_data
+      slate_sync.py         — SlateStore (ICS import, notes, deadlines; NOVA_SLATE_FILE)
+    nova_memory_db/         — default CHROMA_DIR (SQLite vault + optional Chroma, gitignored)
     nova_learning.json      — persisted learning state (gitignored)
-    nova_slate.json         — persisted SLATE deadlines/notes (gitignored)
+    nova_slate.json         — persisted SLATE state (gitignored)
   spoke_windows/
-    nova_hud.py             — PyQt6 HUD (270×270 robot); must not import any Gemini/AI SDK
+    nova_hud.py             — PyQt6 HUD (384×344 translucent overlay); must NOT import any AI SDK
     requirements.txt
+  spokes/
+    windows_spoke.py        — Windows WS spoke; imports core.command_executor from ../hub; no AI SDK
   spoke_mobile/
     android/                — NovaOverlayService.kt, layout XML
     ios_shortcut_guide.md
-  tests/                   — pytest suite (test_hub_core.py etc.)
-  runtime/                 — PID lock files (gitignored)
-  logs/                    — rotating logs from watchdog + child processes (gitignored)
+  scripts/
+    nova_launcher.py        — canonical lifecycle launcher (start/stop/status/restart/watch, locks, health probes, browser flag)
+    verify_nova.py          — offline verification suite (prints ALL_OFFLINE_CHECKS_PASSED)
+    benchmark_nova.py       — offline benchmark (writes docs/evaluation_results.md)
+  tests/
+    conftest.py             — path setup, excludes legacy/, autouse isolated_nova_env (temp dirs, dummy key, empty token, offscreen Qt)
+    test_security.py        — auth matrix, WS auth, CORS, command choke point, mesh/orchestrator policy, validation, purge
+    test_providers.py       — DeepSeek/Gemini providers, router tiers/fallback, brain facade
+    test_orchestrator.py    — audio/vision/chat/TTS pipelines with stub brain
+    test_memory.py          — SQLite vault, ChromaDB mock/fallback, MissionQueueStore
+    test_learning.py        — LearningStore/AdaptiveLearner corrections, feedback, purge
+    test_hud.py             — headless HUD geometry/mask/no-overlap/no-AI-SDK-import checks
+    test_nova_v5.py         — v5 API contract tests
+    legacy/                 — pre-v5 tests for removed endpoints (excluded from collection)
+  runtime/                  — PID lock files, hud_position.json, verification artifacts (gitignored)
+  logs/                     — rotating logs from launcher/watchdog + child processes (gitignored)
 ```
 
-## Persisted JSON state (important)
+## Persisted state (important)
 
-Persisted JSON state lives under `hub/`:
+- `CHROMA_DIR/nova_neural_vault.db` (default `hub/nova_memory_db/`) holds SQLite tables `episodes` and `missions`; optional ChromaDB collection `nova_episodic_logs` mirrors episodes and failures are swallowed.
+- `hub/nova_learning.json` (override `NOVA_LEARNING_FILE`) holds corrections, feedback, alert priority, style.
+- `hub/nova_slate.json` (override `NOVA_SLATE_FILE`) holds SLATE deadlines/notes.
+- Legacy JSON files under `hub/`: `nova_tasks.json`, `nova_alerts.json`, `nova_actions.json`, `nova_learning.json`, `nova_slate.json`.
 
-- `hub/nova_tasks.json` (tasks)
-- `hub/nova_alerts.json` (sentinel alerts)
-- `hub/nova_actions.json` (actions, keyed by `action_id`)
-- `hub/nova_learning.json` (corrections/feedback/alert priority/style)
-- `hub/nova_slate.json` (SLATE deadlines/notes)
+`POST /api/compliance/purge` with `{"confirm": true}` wipes episodes (`memory.purge_all()`), missions (`missions.purge_all()`), learning state (`learner.purge()`) and deletes the legacy JSON files via `purge_persisted_data()`. Tests must use isolated temporary state paths (`tests/conftest.py` sets `CHROMA_DIR`, `NOVA_LEARNING_FILE`, empty `NOVA_ACCESS_TOKEN`, dummy Gemini key, empty DeepSeek/OpenCode envs) so live user data is never touched.
 
-All of these are **wiped by `POST /api/compliance/purge`** (which also purges ChromaDB episodic memory via the memory store and deletes the JSON files listed above). Tests must use isolated temporary state paths (monkeypatch the module-level path constants or set `NOVA_LEARNING_FILE` / `NOVA_SLATE_FILE` / `CHROMA_DIR`) so live user data is never touched.
+## Logging / launcher / watchdog behavior
 
-## Logging / watchdog behavior
-
-`startup_watchdog.py` starts the Hub and HUD as hidden background processes and routes their stdout/stderr to rotating log files under `logs/`:
+`scripts/nova_launcher.py` is the canonical runtime entry point. `startup_watchdog.py` delegates to `nova_launcher.main(["watch"])` and keeps compatibility helpers (`resolve_python`, `rotate_log`, `acquire_exclusive_lock`, `start_hidden`). Hub and HUD run as hidden background processes with rotating logs under `logs/`:
 
 - `logs/hub.log`
 - `logs/hud.log`
 - `logs/startup-watchdog.log`
 
-The watchdog log rotation keeps files under 2 MB with 5 backups (see `rotate_crash_log` / `configure_logging`). These logs are excluded by `.gitignore`, so logon or silent runtime faults remain diagnosable locally.
+Log rotation keeps files under 2 MB with 5 backups (`rotate_crash_log` / `configure_logging`). Logs are gitignored. PID locks live under `runtime/` (`watchdog.lock`, `hub.lock`, `hud.lock`) using `msvcrt.locking`; the launcher clears stale locks only when they are not held. Launcher reads `hub/.env` + process env, honors `NOVA_PYTHON`, `HUB_HOST`/`HUB_PORT` (or `--host`/`--port`), passes matching `NOVA_HUB_WS`/`NOVA_HUB_HTTP` to the HUD, and opens the browser only with `--browser` or `NOVA_OPEN_BROWSER=1` (URL includes `#token=` when auth is set). `/health` reports `service`, `pid`, `instance_root` and `connected_spokes` so the launcher can distinguish this repo's Hub from a foreign service on the same port.
 
 ## Constraints (do not violate)
 
-- The HUD window must stay exactly **270x270** (window and robot dimensions baked into `nova_hud.py`).
-- `spoke_windows/nova_hud.py` must remain **free of any Gemini/AI SDK imports** (no `google.genai`, no genai imports). The Hub (`hub/main.py`, `hub/core/brain.py`) owns all Gemini usage.
-- The default model is **`gemini-3.5-flash-lite`** (see `hub/core/brain.py`). Do not change the default model value.
-- Do not commit secrets: `.env`, `venv/`, `logs/`, `runtime/`, `nova_memory_db/`, or the persisted JSON state files are all gitignored.
-- Windows-only code uses `msvcrt` for PID locks (see `acquire_hub_instance_lock`, `acquire_exclusive_lock`). Keep that pattern.
+- The HUD must stay a compact translucent overlay: `HUD_WIDTH = 384`, `HUD_HEIGHT = 344` (within the 320–420 px width target), `FramelessWindowHint | WindowStaysOnTopHint | Tool`, `WA_TranslucentBackground` before `show()`, never maximized/fullscreen, docked via `availableGeometry()`, all ten buttons in the `QGridLayout` with no overlaps, rounded-region mask for click-through corners.
+- `spoke_windows/nova_hud.py`, `spokes/windows_spoke.py`, `hub/core/command_executor.py` and `hub/core/policy.py` must remain **free of any Gemini/AI SDK imports** (`google.genai` etc.). Only `hub/core/providers/gemini_provider.py` may import `google.genai`, and `ProviderRouter.from_env()` imports it lazily. `hub/core/brain.py` and `hub/main.py` must not import `google.genai` directly.
+- Keep the Gemini default model **`gemini-3.5-flash-lite`** (`DEFAULT_MODEL` / `GEMINI_DEFAULT_MODEL`). Do not change it. DeepSeek default is `deepseek-v4.1-flash-free` and only becomes selectable/active when configured (`DEEPSEEK_API_KEY` or localhost `DEEPSEEK_BASE_URL`/`OPENCODE_BASE_URL`).
+- All OS/device command execution must go through `core.command_executor.execute_device_command` (allowlist + literal boolean confirmation for high-impact commands + flat scalar args). Never add shell/`eval`/`subprocess(shell=True)`. High-impact commands must never be exposed as `spoke_command` before confirmation (use `pending_command` + `command_confirmation_request`).
+- `NOVA_ACCESS_TOKEN` must gate every `/api/*` route (middleware in `hub/main.py`) and every WebSocket (`/ws/audio`, `/ws/telemetry`, `/ws/live`) when set. Only `/health` and `/` stay public.
+- Do not commit secrets: `hub/.env`, `venv/`, `logs/`, `runtime/`, `nova_memory_db/`, `nova_neural_vault.db`, and persisted JSON state files are gitignored.
+- Windows-only code uses `msvcrt` for PID locks (see `acquire_exclusive_lock`, `acquire_hud_instance_lock`). Keep that pattern.
+- Keep changes consistent with surrounding code; do not rewrite unrelated files.
 
 ## Running things
 
-- Start Hub (from `hub/`): `& C:\Users\Dell\nova_agent_os\hub\venv\Scripts\python.exe -u -m uvicorn main:app --host 127.0.0.1 --port 8000`
-- Health check: `http://127.0.0.1:8000/health`
-- Start HUD: `Start-Process pythonw.exe -ArgumentList '-u', 'C:\Users\Dell\nova_agent_os\spoke_windows\nova_hud.py'`
-- Run tests: `C:\Users\Dell\nova_agent_os\hub\venv\Scripts\python.exe -m pytest` (from repo root).
+- Start Hub (from `hub/`): `& C:\Users\Dell\nova_agent_os\hub\venv\Scripts\python.exe -u -m uvicorn main:app --host 127.0.0.1 --port 8000` (default `HUB_HOST=127.0.0.1`)
+- Health check: `http://127.0.0.1:8000/health` (returns `provider_status`, `models`, `policy`)
+- Start HUD: `& C:\Users\Dell\nova_agent_os\hub\venv\Scripts\python.exe -u spoke_windows\nova_hud.py` (or `Start-Process pythonw.exe -ArgumentList '-u', '<repo>\spoke_windows\nova_hud.py'`). Env overrides: `NOVA_HUB_WS`, `NOVA_HUB_HTTP`, `NOVA_ACCESS_TOKEN`, `NOVA_HUD_AUTOCONNECT=0`, `NOVA_ENABLE_GLOBAL_HOTKEY=1`.
+- Start Windows spoke: `& C:\Users\Dell\nova_agent_os\hub\venv\Scripts\python.exe spokes\windows_spoke.py --hub ws://127.0.0.1:8000/ws/audio` (add `--token` when auth is enabled; `--block-high-impact` to refuse high-impact locally; `--no-mic` for command-receiver only).
+- Run tests (from repo root): `& C:\Users\Dell\nova_agent_os\hub\venv\Scripts\python.exe -m pytest -q`
+- Offline verifier: `& C:\Users\Dell\nova_agent_os\hub\venv\Scripts\python.exe scripts\verify_nova.py` → `ALL_OFFLINE_CHECKS_PASSED`
 
 ## API highlights
 
-- `GET /health` → `{"status": "online", ...}`
-- `POST /api/decode` (multipart audio; `platform`, `response_format` json/text/sse) and `GET/POST /ws/audio` (WebSocket PCM streaming; control messages `{"action": "start"|"stop", ...}`)
-- `GET /api/memory/search?q=...`, `POST /api/learn/correction`, `POST /api/learn/feedback`
-- `GET/POST /api/tasks`, `POST /api/sentinel/ingest`
-- `POST /api/slate/import-ics`, `POST /api/slate/ingest-notes`, `GET /api/slate/deadlines`
-- `POST /api/copilot/assist`
-- `POST /api/actions/approve`, `POST /api/actions/reject`, `GET /api/actions`
-- `POST /api/compliance/purge`
+- `GET /health` (public) → status, active model, policy status, `provider_status`, `models`, `voices`
+- `GET /api/policy/status` → auth status (never token), active provider/tier, `tier_routes`, `allowed_models`, command allowlist/high-impact
+- `POST /api/config/model` → switch model (allowlisted/configured only)
+- `POST /api/decode` (multipart audio; `platform`, `response_format=json|text|sse`, `model`) and WS `/ws/audio` (PCM streaming; control frames `{"action": "start"|"stop"|"ping", ...}`)
+- `POST /api/vision/analyze` (multipart image), `POST /api/tts/speak` (`text`, `voice`, `style`), `POST /api/agent/chat` (`message`, `history`, `model`)
+- Memory: `GET /api/memory/search?q=...`, `/api/memory/recent`, `/api/memory/stats`, `/api/memory/graph`, `/api/memory/export`, `POST /api/memory/{id}/pin`, `DELETE /api/memory/{id}`
+- Missions: `GET/POST /api/missions`, `PATCH/DELETE /api/missions/{id}`
+- Spokes: `GET /api/spokes`, `POST /api/spokes/dispatch` (`command`, `args`, `confirmed`, `target_spoke_id`), `GET /api/telemetry`
+- Learning: `POST /api/learn/correction`, `POST /api/learn/feedback`, `GET /api/learn/snapshot`
+- Compliance: `POST /api/compliance/purge` (requires literal `{"confirm": true}`)
+- WebSockets: `/ws/audio`, `/ws/telemetry`, `/ws/live` (token via `?token=` or `Authorization` header; unauthorized closes with code `1008`)
 
-All mutating/purging endpoints accept an optional `NOVA_ACCESS_TOKEN` Bearer header when `NOVA_ACCESS_TOKEN` is set.
+When `NOVA_ACCESS_TOKEN` is non-empty, every `/api/*` request requires `Authorization: Bearer <token>` or `?token=<token>`. The browser Command Deck (`hub/static/app.js`) attaches the token automatically: `#token=...` / `?token=...` is stored in `localStorage` (`nova_access_token`) and stripped from the URL, every `apiFetch()` call adds `Authorization: Bearer`, telemetry WebSocket URLs use `?token=`, 401/1008 opens the AUTH modal, and vault export uses authenticated blob download. Top-bar AUTH button opens the token modal to update/clear it. Never log or render the token.
 
 ## Code conventions
 
 - Python 3.11+ syntax (e.g., `X | None`).
 - Async FastAPI endpoints use `async def` and `await` on `asyncio.to_thread(...)`-wrapped sync helpers.
 - All API payloads pass through `strip_sensitive_fields` / `redact_sensitive_info` before persisting or returning.
-- High-impact actions require explicit approval through `/api/actions/approve` or `/api/actions/reject`.
+- High-impact device commands require explicit literal confirmation; approval-gated actions never execute in the orchestrator without `cmd_decision.approved`.
 - State writes use atomic replace (`tmp` file + `replace`).
+- Provider code lives under `hub/core/providers/`; business logic talks to `ModelProvider` / `ProviderRouter` only. Add new providers with capability flags + offline mock-transport tests.
+- Tests must be fully offline (mocks, fake transports, `NullBackend`, temp dirs) and must not touch live vaults, `hub/.env` secrets, or the network.

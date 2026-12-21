@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-void: #02060f;
+  --color-deep: #060d1b;
+  --color-panel: rgba(8, 17, 34, 0.78);
+  --color-cyan-glow: #00f0ff;
+  --color-indigo-glow: #6d7cff;
+  --color-emerald-glow: #10e89b;
+  --color-amber-glow: #ffb020;
+  --color-crimson-glow: #ff2a5f;
+  --font-display: var(--font-orbitron), "Orbitron", "Segoe UI", sans-serif;
+  --font-sans: var(--font-rajdhani), "Rajdhani", "Segoe UI", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), "JetBrains Mono", "Consolas", monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --accent: #00f0ff;
+}
+
+html,
+body {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #02060f;
+  color: #e8f4ff;
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+body[data-state="listening"] { --accent: #00f0ff; }
+body[data-state="thinking"]  { --accent: #7b84ff; }
+body[data-state="happy"],
+body[data-state="calm"]      { --accent: #10e89b; }
+body[data-state="alert"]     { --accent: #ffb020; }
+body[data-state="urgent"]    { --accent: #ff2a5f; }
+
+.bg-tactical-grid {
+  background-image:
+    linear-gradient(rgba(0, 240, 255, 0.032) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0, 240, 255, 0.032) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.nova-panel {
+  position: relative;
+  background: rgba(8, 17, 34, 0.78);
+  border: 1px solid rgba(0, 240, 255, 0.14);
+  backdrop-filter: blur(12px);
+}
+
+.nova-panel::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+@keyframes strobePulse {
+  from { box-shadow: inset 0 0 40px rgba(255, 42, 95, 0.35); }
+  to   { box-shadow: inset 0 0 110px rgba(255, 42, 95, 0.82); }
+}
+
+.hazard-strobe-active {
+  border: 6px solid #ff2a5f;
+  box-shadow: inset 0 0 90px rgba(255, 42, 95, 0.55);
+  animation: strobePulse 0.7s infinite alternate;
+}
+
+.nova-scroll::-webkit-scrollbar { width: 5px; height: 5px; }
+.nova-scroll::-webkit-scrollbar-track { background: transparent; }
+.nova-scroll::-webkit-scrollbar-thumb { background: rgba(0, 240, 255, 0.22); border-radius: 99px; }
+.nova-scroll::-webkit-scrollbar-thumb:hover { background: rgba(0, 240, 255, 0.45); }

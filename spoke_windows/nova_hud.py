@@ -1,46 +1,135 @@
-import os
-import sys
-import msvcrt
-import json
-import math
+"""N.O.V.A. Agent OS v5.0 — Hyperion HUD (PyQt6 thin spoke).
+
+Overlay design rules
+--------------------
+* Frameless, always-on-top, tool window with a truly transparent background
+  (``WA_TranslucentBackground`` + ``WA_NoSystemBackground`` set before the first
+  ``show()``). The window is NEVER maximized/fullscreen and paints NO full-window
+  dark card or opaque white canvas: only the floating futuristic robot companion,
+  its cyan capsule buttons, and compact status/toast pills render over the desktop.
+* Docked to the bottom-right corner of the primary screen's
+  ``availableGeometry()`` on first run, or restored to the last dragged position
+  (``runtime/hud_position.json``), clamped to available geometry across
+  monitors. Dragging snaps to the nearest screen edge and persists safely
+  (atomic replace).
+* Native Qt HiDPI scaling is left enabled; screen geometry/DPI changes re-apply
+  the rounded click-through mask and keep the panel on-screen.
+* All ten controls are arranged in the restored futuristic robot-companion
+  capsule layout:
+    - Left column: SYS, MIC, VOL+, VOL-, HOME
+    - Center: Animated white/silver robot companion (helmet, visor, glowing
+      cyan eyes, antenna ear pods, tapered torso, chest link LED, waving
+      floating paddles, rotating dashed telemetry ring & audio spectrum arc)
+    - Right column: SCAN, TASKS, PURGE, CORRECT
+    - Bottom center: PATROL
+  Every button is positioned by Qt layouts (never hard-coded coordinates) so
+  they cannot overlap each other or the robot, and are keyboard-focusable.
+* The Hub link runs on a dedicated background thread with exponential reconnect
+  backoff; the GUI thread never blocks on socket I/O, so the HUD stays alive and
+  shows a quiet offline/auth state when the Hub is not yet running.
+* Animations slow down when idle and stop while hidden; the orb has distinct
+  visual states for idle / listening / thinking / speaking / error /
+  hub-offline.
+* High-impact approvals (go_home, lock_screen, flash_alert, privacy purge) use
+  a custom dark approval card with Approve / Deny, countdown auto-deny and
+  cancel; corrections use an inline dark form instead of native dialogs.
+
+Hard constraints (see AGENTS.md):
+* This file must stay free of any Gemini / AI SDK import. OS command execution
+  goes through ``hub/core/command_executor.py`` (allowlist + confirmation).
+* Window size stays compact (within the 320-420 px width target).
+"""
+
+from __future__ import annotations
+
 import array
 import ctypes
+import json
+import math
+import msvcrt
+import os
+import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
-from queue import Queue
-from typing import Optional
+import uuid
+from collections import deque
 from pathlib import Path
-
-from websockets.sync.client import connect as ws_connect
+from queue import Empty, Queue
+from typing import Any, Optional
 
 from dotenv import load_dotenv
+from websockets.sync.client import connect as ws_connect
 
-os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "0")
-os.environ.setdefault("QT_AUTO_SCREEN_SCALE_FACTOR", "0")
-os.environ.setdefault("QT_SCALE_FACTOR", "1")
-
-from PyQt6.QtCore import Qt, QTimer, QPoint, QRectF, pyqtSignal, QObject
+from PyQt6.QtCore import (
+    QBuffer,
+    QIODevice,
+    QObject,
+    QPoint,
+    QPointF,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    pyqtSignal,
+)
 from PyQt6.QtGui import (
-    QPainter, QColor, QPen, QBrush, QLinearGradient, QRadialGradient, QPainterPath, QPixmap, QCursor
+    QBrush,
+    QColor,
+    QCursor,
+    QIcon,
+    QLinearGradient,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
+    QRadialGradient,
+    QRegion,
 )
 from PyQt6.QtWidgets import (
-    QApplication, QWidget, QPushButton, QTextEdit, QVBoxLayout, QHBoxLayout, QLabel, QInputDialog
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
 )
 
-import pyaudiowpatch as pyaudio
-import pyautogui
+# Optional audio capture backend — the HUD still starts without it.
+try:
+    import pyaudiowpatch as pyaudio  # type: ignore
+except Exception:  # pragma: no cover - optional dependency
+    pyaudio = None
 
-from ctypes import cast, POINTER
-from comtypes import CLSCTX_ALL
-from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_HUB_DIR = _REPO_ROOT / "hub"
 
-load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / "hub" / ".env")
+# Load Hub configuration (token, host/port) without importing any AI SDK.
+# .env values never override variables already set by the launcher/shell.
+load_dotenv(dotenv_path=_HUB_DIR / ".env")
 os.environ.setdefault("NO_PROXY", "127.0.0.1,localhost")
 os.environ.setdefault("no_proxy", "127.0.0.1,localhost")
 
+# Centralized command choke point (stdlib + core.policy only; no AI SDKs).
+if str(_HUB_DIR) not in sys.path:
+    sys.path.insert(0, str(_HUB_DIR))
+from core.command_executor import execute_device_command  # noqa: E402
 
 HUB_WS_URL = os.environ.get("NOVA_HUB_WS", "ws://127.0.0.1:8000/ws/audio?platform=windows")
+
+# Compact panel geometry (width target 320-420 px).
+HUD_WIDTH = 384
+HUD_HEIGHT = 344
+PANEL_RADIUS = 18
+CARD_WIDTH = 420
+CARD_HEIGHT = 280
+DOCK_MARGIN = 18
+PEEK_IDLE_SECONDS = 5.0
+APPROVAL_TIMEOUT_SECONDS = 30.0
 
 # Global hotkey (opt-in via NOVA_ENABLE_GLOBAL_HOTKEY=1)
 WM_HOTKEY = 0x0312
@@ -57,82 +146,127 @@ _HOTKEY_HOOK_CALLBACKS: set = set()
 hud_lock_handle = None
 
 
+# ---------------------------------------------------------------------------
+# Single-instance lock / runtime helpers
+# ---------------------------------------------------------------------------
+def runtime_dir() -> Path:
+    path = Path(os.environ.get("NOVA_RUNTIME_DIR") or (_REPO_ROOT / "runtime"))
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def acquire_hud_instance_lock() -> bool:
+    """Acquire the per-user HUD PID byte lock, replacing stale lock contents."""
     global hud_lock_handle
-    lock_dir = Path(__file__).resolve().parent.parent / "runtime"
-    lock_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = lock_dir / "hud.lock"
-    hud_lock_handle = lock_path.open("a+", encoding="utf-8")
+    lock_path = runtime_dir() / "hud.lock"
+    handle = None
     try:
-        hud_lock_handle.seek(0)
-        msvcrt.locking(hud_lock_handle.fileno(), msvcrt.LK_NBLCK, 1)
-        hud_lock_handle.seek(0)
-        hud_lock_handle.truncate()
-        hud_lock_handle.write(str(os.getpid()))
-        hud_lock_handle.flush()
+        handle = lock_path.open("a+b")
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b" ")
+            handle.flush()
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        handle.seek(0)
+        handle.truncate()
+        handle.write(str(os.getpid()).encode("ascii"))
+        handle.flush()
+        hud_lock_handle = handle
         return True
     except OSError:
-        hud_lock_handle.close()
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
         hud_lock_handle = None
         return False
 
 
-# ---------------------------------------------------------------------------
-# Local OS Hardware & Window Actions (Thin Spoke Execution Only)
-# ---------------------------------------------------------------------------
-def adjust_windows_volume(delta: float):
+def release_hud_instance_lock() -> None:
+    global hud_lock_handle
+    if hud_lock_handle is None:
+        return
     try:
-        device = AudioUtilities.GetSpeakers()
-        endpoint = getattr(device, "EndpointVolume", None)
-        activate_fn = getattr(device, "Activate", None)
-
-        if endpoint is not None:
-            vol = endpoint.QueryInterface(IAudioEndpointVolume)
-        elif callable(activate_fn):
-            iface = activate_fn(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-            vol = cast(iface, POINTER(IAudioEndpointVolume))
-        else:
-            return
-
-        cur = vol.GetMasterVolumeLevelScalar()
-        vol.SetMasterVolumeLevelScalar(max(0.0, min(1.0, cur + delta)), None)
-    except Exception as exc:
-        print("Volume control error:", exc)
+        hud_lock_handle.seek(0)
+        msvcrt.locking(hud_lock_handle.fileno(), msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+    try:
+        hud_lock_handle.close()
+    except OSError:
+        pass
+    hud_lock_handle = None
 
 
-def run_spoke_action(cmd: str):
-    if cmd == "volume_up":
-        adjust_windows_volume(0.10)
-    elif cmd == "volume_down":
-        adjust_windows_volume(-0.10)
-    elif cmd == "go_home":
-        pyautogui.hotkey("win", "d")
+def _rounded_region(width: int, height: int, radius: int = PANEL_RADIUS, inset: int = 1) -> QRegion:
+    """Rounded window mask: transparent corner pixels are click-through."""
+    path = QPainterPath()
+    w = max(1, width - 2 * inset)
+    h = max(1, height - 2 * inset)
+    path.addRoundedRect(QRectF(inset, inset, w, h), radius, radius)
+    return QRegion(path.toFillPolygon().toPolygon())
+
+
+def _hub_http_base() -> str:
+    explicit = os.environ.get("NOVA_HUB_HTTP", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    ws_url = os.environ.get("NOVA_HUB_WS", HUB_WS_URL)
+    if ws_url.startswith("wss://"):
+        base = "https://" + ws_url[len("wss://"):]
+    elif ws_url.startswith("ws://"):
+        base = "http://" + ws_url[len("ws://"):]
+    else:
+        base = "http://127.0.0.1:8000"
+    return base.split("/", 3)[0] + "//" + base.split("/", 3)[2]
 
 
 # ---------------------------------------------------------------------------
-# Bidirectional WebSocket Link to N.O.V.A. Neural Hub
+# Local OS Hardware & Window Actions (thin wrappers over the choke point)
+# ---------------------------------------------------------------------------
+def run_spoke_action(cmd: str, confirmed: bool = False) -> str:
+    """Execute a local HUD action through the centralized command executor."""
+    result = execute_device_command(cmd, confirmed=confirmed is True)
+    return result.detail
+
+
+# ---------------------------------------------------------------------------
+# Bidirectional WebSocket Link to N.O.V.A. Neural Hub (background thread)
 # ---------------------------------------------------------------------------
 class HubLinkThread(QObject):
+    """Reconnecting WebSocket client that never blocks the Qt GUI thread.
+
+    Connects, receives and reconnects on a dedicated daemon thread with
+    exponential backoff. Qt signals are emitted from the worker and delivered
+    to GUI receivers through queued connections automatically.
+    """
+
     link_status = pyqtSignal(bool, str)
     state_update = pyqtSignal(str)
     telemetry_ready = pyqtSignal(dict)
-    command_trigger = pyqtSignal(str)
+    command_trigger = pyqtSignal(str, bool)
+    confirmation_request = pyqtSignal(str)
     fault_alert = pyqtSignal(str)
 
     def __init__(self, url: str):
         super().__init__()
         token = os.environ.get("NOVA_ACCESS_TOKEN", "").strip()
         if token and "token=" not in url:
+            encoded = urllib.parse.quote(token, safe="")
             sep = "&" if "?" in url else "?"
-            url = f"{url}{sep}token={token}"
+            url = f"{url}{sep}token={encoded}"
         self.url = url
         self._alive = True
         self._connected = False
         self._tx_queue: Queue = Queue()
         self._ws = None
-        self._timer = QTimer(self)
-        self._timer.setInterval(50)
-        self._timer.timeout.connect(self._pump)
+        self._thread: Optional[threading.Thread] = None
+        self._state_lock = threading.Lock()
+        self._connect_backoff = 0.6
+        self._max_backoff = 6.0
+        self._last_ping = 0.0
 
     @property
     def connected(self) -> bool:
@@ -146,106 +280,172 @@ class HubLinkThread(QObject):
         if self._connected and data:
             self._tx_queue.put(data)
 
+    def start(self):
+        with self._state_lock:
+            if self._thread is not None and self._thread.is_alive():
+                self._alive = True
+                return
+            self._alive = True
+            self._thread = threading.Thread(
+                target=self._worker,
+                name="nova-hud-hub-link",
+                daemon=True,
+            )
+            self._thread.start()
+
     def shutdown(self):
-        self._alive = False
+        with self._state_lock:
+            self._alive = False
         self._tx_queue.put(None)
-        self._timer.stop()
-        if self._ws is not None:
+        ws = self._ws
+        if ws is not None:
             try:
-                self._ws.close()
+                ws.close()
             except Exception:
                 pass
-            self._ws = None
+        self._ws = None
+        self._connected = False
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.5)
+        self._thread = None
 
-    def start(self):
-        self._alive = True
-        self._timer.start()
-        self._open()
+    # -- background worker ---------------------------------------------------
+    def _set_connected(self, value: bool) -> None:
+        self._connected = value
 
-    def _open(self):
-        if not self._alive:
-            return
-        try:
-            # Use the standard websockets sync client for the RFC 6455
-            # handshake (the previous hand-rolled socket handshake is gone).
-            # legacy=True keeps the connection open without a context manager.
-            self._ws = ws_connect(self.url, open_timeout=3, legacy=True)
-            self._connected = True
-            # Flush anything queued while disconnected.
-            while not self._tx_queue.empty():
-                item = self._tx_queue.get_nowait()
-                if item is not None:
-                    self._send_outgoing(item)
-            self.link_status.emit(True, "NEURAL LINK ONLINE")
-        except Exception:
-            self._ws = None
-            self._connected = False
-            self.link_status.emit(False, "RE-ESTABLISHING LINK...")
-            self.state_update.emit("idle")
+    def _classify_error(self, exc: Exception) -> tuple[str, bool]:
+        """Return (human label, auth_failed) for a connection exception."""
+        text = str(exc)
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status is None:
+            status = getattr(exc, "status_code", None)
+        if status in (401, 403):
+            return "AUTH REQUIRED", True
+        if "401" in text or "403" in text or "Unauthorized" in text or "1008" in text:
+            return "AUTH REQUIRED", True
+        return "HUB OFFLINE — RETRYING", False
 
-    def _pump(self):
-        if not self._alive:
-            return
-        if self._ws is None:
-            self._open()
-            return
-
-        # Drain the outgoing queue: str items are JSON control messages
-        # (Text frames), bytes items are PCM frames (Binary frames).
+    def _drain_outgoing(self) -> None:
         while True:
             try:
                 item = self._tx_queue.get_nowait()
-            except Exception:
-                break
+            except Empty:
+                return
             if item is None:
                 continue
             try:
-                self._send_outgoing(item)
+                self._ws.send(item)
             except Exception:
-                break
+                # Re-queue nothing: the connection is about to be torn down.
+                raise
 
-        # Poll for at most one incoming message per tick (non-blocking).
-        try:
-            msg = self._ws.recv(timeout=0)
-        except TimeoutError:
-            return
-        except Exception:
-            # Connection closed or protocol error.
-            self._connected = False
+    def _worker(self) -> None:
+        backoff = self._connect_backoff
+        while self._alive:
+            ws = None
             try:
-                self._ws.close()
-            except Exception:
-                pass
-            self._ws = None
-            self.link_status.emit(False, "RE-ESTABLISHING LINK...")
-            self.state_update.emit("idle")
-            return
+                ws = ws_connect(
+                    self.url,
+                    open_timeout=3,
+                    close_timeout=1.5,
+                    ping_interval=20,
+                    ping_timeout=20,
+                    proxy=None,
+                    max_size=None,
+                    legacy=True,
+                )
+                self._ws = ws
+                self._set_connected(True)
+                backoff = self._connect_backoff
+                self._last_ping = time.monotonic()
+                self._drain_outgoing()
+                self.link_status.emit(True, "NEURAL LINK ONLINE")
 
-        if isinstance(msg, str):
-            try:
-                data = json.loads(msg)
-            except json.JSONDecodeError:
-                return
-            self._handle_message(data)
-        # Binary frames from the Hub are ignored (the Hub sends JSON text only).
+                while self._alive:
+                    try:
+                        self._drain_outgoing()
+                    except Exception:
+                        break
+                    now = time.monotonic()
+                    if now - self._last_ping >= 15.0:
+                        self._last_ping = now
+                        try:
+                            ws.send(json.dumps({"action": "ping", "ts": int(now)}))
+                        except Exception:
+                            break
+                    try:
+                        msg = ws.recv(timeout=0.2)
+                    except TimeoutError:
+                        continue
+                    except Exception:
+                        break
+                    if isinstance(msg, str):
+                        try:
+                            data = json.loads(msg)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(data, dict):
+                            self._dispatch_message(data)
+            except Exception as exc:
+                label, auth_failed = self._classify_error(exc)
+                if self._connected:
+                    self.link_status.emit(False, "NEURAL LINK LOST")
+                    self.state_update.emit("idle")
+                elif auth_failed:
+                    self.link_status.emit(False, label)
+                else:
+                    self.link_status.emit(False, label)
+                    self.state_update.emit("idle")
+                self._set_connected(False)
+                if ws is not None:
+                    try:
+                        ws.close()
+                    except Exception:
+                        pass
+                self._ws = None
+                if not self._alive:
+                    break
+                # Sleep in small slices so shutdown() stays responsive.
+                deadline = time.monotonic() + backoff
+                while self._alive and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                backoff = min(backoff * 1.8, self._max_backoff)
+            finally:
+                if self._ws is ws:
+                    self._ws = None
+                if ws is not None:
+                    try:
+                        ws.close()
+                    except Exception:
+                        pass
+        self._set_connected(False)
 
-    def _send_outgoing(self, item):
-        # websockets handles frame masking; str -> Text frame, bytes -> Binary frame.
-        self._ws.send(item)
-
-    def _handle_message(self, msg: dict):
-        if not isinstance(msg, dict):
-            return
+    def _dispatch_message(self, msg: dict) -> None:
         mtype = msg.get("type")
         if mtype in ("connected", "state"):
-            self.state_update.emit(msg.get("state", "idle"))
+            self.state_update.emit(str(msg.get("state", "idle")))
         elif mtype == "result":
             self.telemetry_ready.emit(msg)
             cmd = msg.get("spoke_command", "none")
             if cmd and cmd != "none":
-                self.command_trigger.emit(cmd)
+                self.command_trigger.emit(str(cmd), False)
+        elif mtype == "spoke_command":
+            cmd = str(msg.get("command", "none"))
+            if cmd and cmd != "none":
+                self.command_trigger.emit(cmd, msg.get("confirmed") is True)
+        elif mtype == "command_confirmation_request":
+            cmd = str(msg.get("command", "")).strip()
+            if cmd:
+                self.confirmation_request.emit(cmd)
         elif mtype == "error":
-            self.fault_alert.emit(msg.get("detail", "Hub Fault"))
+            self.fault_alert.emit(str(msg.get("detail", "Hub Fault")))
+        elif mtype == "hazard_alert":
+            hazards = ", ".join(str(h).upper() for h in (msg.get("hazards") or []))
+            summary = str(msg.get("summary") or "Acoustic hazard detected")
+            self.fault_alert.emit(f"HAZARD ALERT [{hazards}] {summary}")
+        elif mtype == "pong":
+            return
 
 
 # ---------------------------------------------------------------------------
@@ -259,9 +459,15 @@ class PcmAudioCapture:
         self._thread: Optional[threading.Thread] = None
 
     def start(self, loopback: bool = True) -> bool:
-        if self.active or not self.link.connected:
+        if self.active:
+            return False
+        if not self.link.connected:
+            return False
+        if pyaudio is None:
+            self.link.fault_alert.emit("Audio capture unavailable: pyaudiowpatch not installed")
             return False
         self.active = True
+        self.audio_level = 0.0
         self.link.send_control(
             {"action": "start", "sample_rate": 16000, "channels": 1, "mime_type": "audio/pcm"}
         )
@@ -270,13 +476,17 @@ class PcmAudioCapture:
         return True
 
     def stop(self):
-        if not self.active:
+        if not self.active and (self._thread is None or not self._thread.is_alive()):
             return
+        was_active = self.active
         self.active = False
         self.audio_level = 0.0
-        if self._thread is not None and self._thread.is_alive():
-            self._thread.join(timeout=1.2)
-        self.link.send_control({"action": "stop"})
+        thread = self._thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=1.2)
+        self._thread = None
+        if was_active:
+            self.link.send_control({"action": "stop"})
 
     def _downsample_and_meter(self, raw: bytes, rate: int, channels: int) -> bytes:
         samples = array.array("h")
@@ -286,16 +496,19 @@ class PcmAudioCapture:
         step = max(1, round(rate / 16000))
         if step > 1:
             samples = samples[::step]
-
         if samples:
             peak = max(abs(s) for s in samples[::16]) / 32768.0
             self.audio_level = min(1.0, peak * 2.8)
         return samples.tobytes()
 
     def _stream_worker(self, loopback: bool):
-        p = pyaudio.PyAudio()
+        if pyaudio is None:
+            self.active = False
+            return
+        p = None
         stream = None
         try:
+            p = pyaudio.PyAudio()
             if loopback:
                 wasapi = p.get_host_api_info_by_type(pyaudio.paWASAPI)
                 spk = p.get_device_info_by_index(int(wasapi["defaultOutputDevice"]))
@@ -305,7 +518,7 @@ class PcmAudioCapture:
                             spk = dev
                             break
                 idx = int(spk["index"])
-                ch = int(spk["maxInputChannels"])
+                ch = max(1, int(spk.get("maxInputChannels") or 2))
                 rate = int(spk["defaultSampleRate"])
             else:
                 mic = p.get_default_input_device_info()
@@ -326,130 +539,673 @@ class PcmAudioCapture:
                 pcm = self._downsample_and_meter(chunk, rate, ch)
                 self.link.send_pcm(pcm)
         except Exception as exc:
+            self.active = False
             self.link.fault_alert.emit(f"Audio Device Error: {exc}")
         finally:
+            self.active = False
+            self.audio_level = 0.0
             if stream is not None:
                 try:
                     stream.stop_stream()
                     stream.close()
                 except Exception:
                     pass
-            p.terminate()
+            if p is not None:
+                try:
+                    p.terminate()
+                except Exception:
+                    pass
 
 
 # ---------------------------------------------------------------------------
-# Holographic Telemetry & Roman Urdu Output Card
+# Holographic Telemetry & Approval Card (separate rounded popup)
 # ---------------------------------------------------------------------------
+_CARD_STYLE_BTN = (
+    "QPushButton { background: rgba(8, 145, 178, 220); color: #f8fafc; "
+    "border: 1px solid #67e8f9; border-radius: 6px; padding: 6px 12px; "
+    "font-family: Consolas; font-size: 11px; font-weight: bold; }"
+    "QPushButton:hover { background: rgba(34, 211, 238, 220); color: #041018; }"
+    "QPushButton:pressed { background: rgba(8, 145, 178, 255); }"
+    "QPushButton:focus { border: 2px solid #f8fafc; }"
+    "QPushButton:disabled { background: rgba(30, 41, 59, 180); color: #64748b; border-color: #334155; }"
+)
+_CARD_STYLE_DENY = (
+    "QPushButton { background: rgba(30, 41, 59, 230); color: #fecdd3; "
+    "border: 1px solid #fb7185; border-radius: 6px; padding: 6px 12px; "
+    "font-family: Consolas; font-size: 11px; font-weight: bold; }"
+    "QPushButton:hover { background: rgba(190, 18, 60, 220); color: #fff; }"
+    "QPushButton:pressed { background: rgba(136, 19, 55, 255); }"
+    "QPushButton:focus { border: 2px solid #f8fafc; }"
+    "QPushButton:disabled { background: rgba(30, 41, 59, 180); color: #64748b; border-color: #334155; }"
+)
+
+
 class HologramCard(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.resize(520, 400)
+        # Must be set before show(): keeps the card corners transparent.
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
+        self.setFixedSize(CARD_WIDTH, CARD_HEIGHT)
+        self.setWindowTitle("N.O.V.A. Telemetry")
+
+        self._drag_offset: Optional[QPoint] = None
+        self._deadline = 0.0
+        self._on_timeout = None
+        self.current_command: Optional[str] = None
+        self._countdown_timer = QTimer(self)
+        self._countdown_timer.setInterval(250)
+        self._countdown_timer.timeout.connect(self._tick_countdown)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(8)
 
         top = QHBoxLayout()
+        top.setSpacing(6)
         self.header_lbl = QLabel("◈ N.O.V.A. TELEMETRY // READY")
         self.header_lbl.setStyleSheet(
-            "color: #22d3ee; font-family: Consolas; font-weight: bold; font-size: 14px;"
+            "color: #22d3ee; font-family: Consolas; font-weight: bold; font-size: 13px; background: transparent;"
         )
-        btn_copy = QPushButton("COPY")
-        btn_copy.setStyleSheet(
-            "background: rgba(8, 145, 178, 220); color: white; border: 1px solid #67e8f9; "
-            "border-radius: 5px; padding: 3px 9px; font-family: Consolas; font-weight: bold; font-size: 12px;"
+        self.header_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.btn_copy = QPushButton("COPY")
+        self.btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_copy.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.btn_copy.setStyleSheet(
+            "QPushButton { background: rgba(8, 145, 178, 220); color: white; border: 1px solid #67e8f9; "
+            "border-radius: 5px; padding: 3px 9px; font-family: Consolas; font-weight: bold; font-size: 11px; }"
+            "QPushButton:hover { background: rgba(34, 211, 238, 230); color: #041018; }"
+            "QPushButton:focus { border: 2px solid #f8fafc; }"
         )
-        btn_close = QPushButton("✕")
-        btn_close.setStyleSheet(
-            "background: rgba(30, 41, 59, 220); color: #94a3b8; border: 1px solid #475569; "
-            "border-radius: 5px; padding: 3px 8px; font-weight: bold; font-size: 12px;"
+        self.btn_close = QPushButton("✕")
+        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_close.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.btn_close.setStyleSheet(
+            "QPushButton { background: rgba(30, 41, 59, 220); color: #94a3b8; border: 1px solid #475569; "
+            "border-radius: 5px; padding: 3px 8px; font-weight: bold; font-size: 11px; }"
+            "QPushButton:hover { color: #fff; border-color: #94a3b8; }"
+            "QPushButton:focus { border: 2px solid #f8fafc; }"
         )
+        self.btn_close.setToolTip("Close telemetry card")
         top.addWidget(self.header_lbl)
         top.addStretch()
-        top.addWidget(btn_copy)
-        top.addWidget(btn_close)
+        top.addWidget(self.btn_copy)
+        top.addWidget(self.btn_close)
         layout.addLayout(top)
 
         self.action_row = QHBoxLayout()
+        self.action_row.setSpacing(8)
         self.approve_btn = QPushButton("APPROVE")
-        self.cancel_btn = QPushButton("CANCEL")
+        self.approve_btn.setStyleSheet(_CARD_STYLE_BTN)
+        self.cancel_btn = QPushButton("DENY")
+        self.cancel_btn.setStyleSheet(_CARD_STYLE_DENY)
+        self.countdown_lbl = QLabel("")
+        self.countdown_lbl.setStyleSheet(
+            "color: #fbbf24; font-family: Consolas; font-size: 11px; font-weight: bold; background: transparent;"
+        )
         for button in (self.approve_btn, self.cancel_btn):
-            button.setStyleSheet(
-                "background: rgba(8, 145, 178, 220); color: #f8fafc; border: 1px solid #67e8f9; "
-                "border-radius: 5px; padding: 6px 10px; font-family: Consolas; "
-                "font-size: 12px; font-weight: bold;"
-            )
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             button.hide()
+        self.approve_btn.setToolTip("Approve and execute this high-impact command")
+        self.cancel_btn.setToolTip("Deny and cancel this command")
+        self.countdown_lbl.hide()
         self.action_row.addWidget(self.approve_btn)
         self.action_row.addWidget(self.cancel_btn)
+        self.action_row.addWidget(self.countdown_lbl)
         self.action_row.addStretch()
         layout.addLayout(self.action_row)
-        self.current_action_id: Optional[str] = None
 
         self.display = QTextEdit()
         self.display.setReadOnly(True)
+        self.display.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.display.setStyleSheet(
-            "background-color: rgba(6, 12, 24, 240); color: #f8fafc; "
-            "border: 1px solid rgba(34, 211, 238, 160); border-radius: 8px; "
-            "padding: 12px; font-family: 'Segoe UI'; font-size: 16px; line-height: 150%;"
+            "QTextEdit { background-color: rgba(6, 12, 24, 235); color: #f8fafc; "
+            "border: 1px solid rgba(34, 211, 238, 140); border-radius: 8px; "
+            "padding: 10px; font-family: 'Segoe UI'; font-size: 14px; }"
         )
-        layout.addWidget(self.display)
+        layout.addWidget(self.display, 1)
 
-        btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.display.toPlainText()))
-        btn_close.clicked.connect(self.hide)
+        self.btn_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.display.toPlainText()))
+        self.btn_close.clicked.connect(self.hide)
+        self.setMask(_rounded_region(self.width(), self.height(), 14, 1))
 
+    # -- painting -------------------------------------------------------------
     def paintEvent(self, event):
         del event
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        r = self.rect().adjusted(3, 3, -3, -3)
-        p.setBrush(QColor(8, 15, 30, 245))
+        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        gradient = QLinearGradient(r.topLeft(), r.bottomRight())
+        gradient.setColorAt(0.0, QColor(9, 18, 36, 246))
+        gradient.setColorAt(0.55, QColor(6, 13, 27, 244))
+        gradient.setColorAt(1.0, QColor(5, 10, 22, 246))
+        p.setBrush(QBrush(gradient))
         p.setPen(QPen(QColor(34, 211, 238, 180), 1.5))
         p.drawRoundedRect(r, 14, 14)
 
-        # Sci-Fi Corner Reticle Brackets
+        # Inner hairline + corner reticle brackets.
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(34, 211, 238, 38), 1.0))
+        p.drawRoundedRect(r.adjusted(4, 4, -4, -4), 11, 11)
         p.setPen(QPen(QColor("#38bdf8"), 2.5))
-        bracket_len = 16
-        p.drawLine(r.left(), r.top() + bracket_len, r.left(), r.top())
-        p.drawLine(r.left(), r.top(), r.left() + bracket_len, r.top())
-        p.drawLine(r.right() - bracket_len, r.bottom(), r.right(), r.bottom())
-        p.drawLine(r.right(), r.bottom() - bracket_len, r.right(), r.bottom())
+        bl = 16
+        p.drawLine(int(r.left()), int(r.top() + bl), int(r.left()), int(r.top()))
+        p.drawLine(int(r.left()), int(r.top()), int(r.left() + bl), int(r.top()))
+        p.drawLine(int(r.right() - bl), int(r.bottom()), int(r.right()), int(r.bottom()))
+        p.drawLine(int(r.right()), int(r.bottom() - bl), int(r.right()), int(r.bottom()))
+
+    # -- countdown / busy state ----------------------------------------------
+    def _stop_countdown(self) -> None:
+        self._countdown_timer.stop()
+        self._deadline = 0.0
+        self._on_timeout = None
+        self.countdown_lbl.hide()
+
+    def _start_countdown(self, seconds: float, on_timeout) -> None:
+        self._deadline = time.monotonic() + max(1.0, float(seconds))
+        self._on_timeout = on_timeout
+        self.countdown_lbl.setVisible(True)
+        self._update_countdown_label()
+        self._countdown_timer.start()
+
+    def _update_countdown_label(self) -> None:
+        remaining = max(0, int(math.ceil(self._deadline - time.monotonic())))
+        self.countdown_lbl.setText(f"AUTO-DENY IN {remaining}s")
+
+    def _tick_countdown(self) -> None:
+        if self._deadline <= 0:
+            self._countdown_timer.stop()
+            return
+        if time.monotonic() >= self._deadline:
+            callback = self._on_timeout
+            self._deadline = 0.0
+            self._on_timeout = None
+            self._countdown_timer.stop()
+            self.countdown_lbl.hide()
+            if callback is not None:
+                callback()
+            else:
+                self.approve_btn.setEnabled(False)
+                self.cancel_btn.setEnabled(False)
+                self.header_lbl.setText("◈ CONFIRMATION TIMED OUT")
+            return
+        self._update_countdown_label()
+
+    def set_busy(self, busy: bool) -> None:
+        self.approve_btn.setEnabled(not busy)
+        self.cancel_btn.setEnabled(not busy)
+        if busy:
+            self.approve_btn.setText("WORKING...")
+            self._countdown_timer.stop()
+        else:
+            self.approve_btn.setText("APPROVE")
+            if self.current_command is not None and self._deadline > time.monotonic():
+                self._countdown_timer.start()
+
+    # -- positioning / API ----------------------------------------------------
+    def _position_near(self, anchor: QPoint) -> None:
+        screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
+        if screen is None:
+            self.move(max(8, anchor.x() - self.width() - 12), max(8, anchor.y()))
+            return
+        geo = screen.availableGeometry()
+        x = anchor.x() - self.width() - 12
+        if x < geo.left() + 8:
+            # No room to the left: place above the HUD, clamped to the screen.
+            x = min(max(geo.left() + 8, anchor.x()), geo.right() - self.width() - 7)
+            y = anchor.y() - self.height() - 12
+            if y < geo.top() + 8:
+                y = min(geo.bottom() - self.height() - 7, anchor.y() + HUD_HEIGHT + 12)
+        else:
+            y = anchor.y() + (HUD_HEIGHT - self.height()) // 2
+        x = max(geo.left() + 8, min(x, geo.right() - self.width() - 7))
+        y = max(geo.top() + 8, min(y, geo.bottom() - self.height() - 7))
+        self.move(x, y)
 
     def present(self, content: str, anchor: QPoint, header: str):
+        self._stop_countdown()
         self.header_lbl.setText(f"◈ {header}")
         self.display.setPlainText(content)
-        self.move(max(16, anchor.x() - 520), max(16, anchor.y() - 100))
+        self.current_command = None
+        self.approve_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(True)
+        self.approve_btn.setText("APPROVE")
+        self.approve_btn.setVisible(False)
+        self.cancel_btn.setVisible(False)
+        self._position_near(anchor)
         self.show()
+        self.raise_()
+        self.update()
 
-    def show_actions(self, content: str, action_id: Optional[str] = None) -> None:
-        self.current_action_id = action_id
+    def show_confirmation(
+        self,
+        content: str,
+        command: str,
+        anchor: QPoint,
+        *,
+        timeout_seconds: Optional[float] = None,
+        on_timeout=None,
+    ):
+        self._stop_countdown()
+        self.header_lbl.setText("◈ COMMAND CONFIRMATION")
         self.display.setPlainText(content)
-        self.header_lbl.setText("◈ AGENT TASKS // APPROVAL")
-        self.approve_btn.setVisible(action_id is not None)
-        self.cancel_btn.setVisible(action_id is not None)
+        self.current_command = command
+        self.approve_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(True)
+        self.approve_btn.setText("APPROVE")
+        self.approve_btn.setVisible(True)
+        self.cancel_btn.setVisible(True)
+        self._position_near(anchor)
+        self.show()
+        self.raise_()
+        if timeout_seconds is not None:
+            self._start_countdown(timeout_seconds, on_timeout)
+        else:
+            self._stop_countdown()
+        self.update()
+
+    # -- lightweight drag -----------------------------------------------------
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, event):
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+
+    def mouseReleaseEvent(self, event):
+        del event
+        self._drag_offset = None
+
+    def closeEvent(self, event):
+        self._stop_countdown()
+        super().closeEvent(event)
 
 
 # ---------------------------------------------------------------------------
-# 60 FPS Sci-Fi Orbital Robot Companion (Thin Spoke HUD)
+# Inline Dark Correction Dialog (replaces native QInputDialog)
 # ---------------------------------------------------------------------------
-class NovaOrbitalCompanion(QWidget):
+class CorrectionDialog(QWidget):
+    submitted = pyqtSignal(str, str)
+    cancelled = pyqtSignal()
+
     def __init__(self):
         super().__init__()
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.resize(270, 270)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
+        self.setFixedSize(380, 224)
+        self.setWindowTitle("N.O.V.A. Correction")
 
-        screen = QApplication.primaryScreen()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(8)
+
+        title = QLabel("◈ PERSONAL LEXICON // CORRECTION")
+        title.setStyleSheet(
+            "color: #22d3ee; font-family: Consolas; font-weight: bold; font-size: 13px; background: transparent;"
+        )
+        root.addWidget(title)
+
+        hint = QLabel("Teach N.O.V.A. the preferred spelling or name. Sent only to your local Hub.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #94a3b8; font-family: 'Segoe UI'; font-size: 11px; background: transparent;")
+        root.addWidget(hint)
+
+        self.wrong_input = QLineEdit()
+        self.wrong_input.setPlaceholderText("Heard / incorrect term")
+        self.correct_input = QLineEdit()
+        self.correct_input.setPlaceholderText("Preferred term")
+        input_style = (
+            "QLineEdit { background: rgba(4, 10, 22, 235); color: #f8fafc; "
+            "border: 1px solid rgba(34, 211, 238, 120); border-radius: 6px; "
+            "padding: 7px 10px; font-family: 'Segoe UI'; font-size: 13px; }"
+            "QLineEdit:focus { border: 2px solid #22d3ee; }"
+        )
+        for field in (self.wrong_input, self.correct_input):
+            field.setStyleSheet(input_style)
+            field.setMaxLength(120)
+            field.returnPressed.connect(self._submit)
+            root.addWidget(field)
+
+        self.error_lbl = QLabel("")
+        self.error_lbl.setStyleSheet("color: #fda4af; font-family: Consolas; font-size: 11px; background: transparent;")
+        self.error_lbl.hide()
+        root.addWidget(self.error_lbl)
+
+        row = QHBoxLayout()
+        row.addStretch()
+        self.cancel_btn = QPushButton("CANCEL")
+        self.cancel_btn.setStyleSheet(_CARD_STYLE_DENY)
+        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_btn.clicked.connect(self._cancel)
+        self.save_btn = QPushButton("SAVE CORRECTION")
+        self.save_btn.setStyleSheet(_CARD_STYLE_BTN)
+        self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_btn.clicked.connect(self._submit)
+        row.addWidget(self.cancel_btn)
+        row.addWidget(self.save_btn)
+        root.addLayout(row)
+        self.setMask(_rounded_region(self.width(), self.height(), 14, 1))
+
+    def paintEvent(self, event):
+        del event
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        gradient = QLinearGradient(r.topLeft(), r.bottomRight())
+        gradient.setColorAt(0.0, QColor(9, 18, 36, 246))
+        gradient.setColorAt(1.0, QColor(5, 10, 22, 246))
+        p.setBrush(QBrush(gradient))
+        p.setPen(QPen(QColor(34, 211, 238, 180), 1.5))
+        p.drawRoundedRect(r, 14, 14)
+        p.setPen(QPen(QColor("#38bdf8"), 2.5))
+        bl = 14
+        p.drawLine(int(r.left()), int(r.top() + bl), int(r.left()), int(r.top()))
+        p.drawLine(int(r.left()), int(r.top()), int(r.left() + bl), int(r.top()))
+        p.drawLine(int(r.right() - bl), int(r.bottom()), int(r.right()), int(r.bottom()))
+        p.drawLine(int(r.right()), int(r.bottom() - bl), int(r.right()), int(r.bottom()))
+
+    def open_near(self, anchor: QPoint) -> None:
+        self.error_lbl.hide()
+        self.wrong_input.clear()
+        self.correct_input.clear()
+        screen = QApplication.screenAt(anchor) or QApplication.primaryScreen()
         if screen is not None:
-            geometry = screen.availableGeometry()
-            x = max(geometry.left(), geometry.right() - self.width() - 20)
-            y = max(geometry.top(), geometry.bottom() - self.height() - 20)
+            geo = screen.availableGeometry()
+            x = max(geo.left() + 12, min(anchor.x() - self.width() // 2, geo.right() - self.width() - 11))
+            y = max(geo.top() + 12, min(anchor.y() - self.height() - 16, geo.bottom() - self.height() - 11))
             self.move(x, y)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.wrong_input.setFocus()
+
+    def _submit(self) -> None:
+        wrong = self.wrong_input.text().strip()
+        correct = self.correct_input.text().strip()
+        if not wrong or not correct:
+            self.error_lbl.setText("Both terms are required.")
+            self.error_lbl.show()
+            return
+        self.hide()
+        self.submitted.emit(wrong, correct)
+
+    def _cancel(self) -> None:
+        self.hide()
+        self.cancelled.emit()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self._cancel()
+            return
+        super().keyPressEvent(event)
+
+
+# ---------------------------------------------------------------------------
+# Procedural Orb Canvas (transparent, non-interactive child)
+# ---------------------------------------------------------------------------
+_ORB_PALETTES: dict[str, tuple[QColor, QColor]] = {
+    "idle": (QColor("#38bdf8"), QColor("#6366f1")),
+    "listening": (QColor("#22d3ee"), QColor("#10e89b")),
+    "thinking": (QColor("#a78bfa"), QColor("#6366f1")),
+    "speaking": (QColor("#34d399"), QColor("#22d3ee")),
+    "error": (QColor("#fb7185"), QColor("#f59e0b")),
+    "offline": (QColor("#64748b"), QColor("#334155")),
+    "happy": (QColor("#10e89b"), QColor("#22d3ee")),
+    "calm": (QColor("#2dd4bf"), QColor("#38bdf8")),
+}
+
+
+class OrbCanvas(QWidget):
+    """Animated futuristic robot companion with holographic telemetry ring.
+
+    Restores the original white/silver helmet + dark curved visor + glowing
+    eyes + tapered torso + chest LED + floating paddles + rotating telemetry
+    ring and live audio spectrum arc, driven by real Hub connection & state.
+    """
+
+    def __init__(self, owner: "NovaOrbitalCompanion"):
+        super().__init__(owner)
+        self._owner = owner
+        self.setFixedSize(176, 214)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAutoFillBackground(False)
+
+    def _palette(self) -> tuple[QColor, QColor, str]:
+        owner = self._owner
+        if not owner.online:
+            primary, secondary = _ORB_PALETTES["offline"]
+            return primary, secondary, "offline"
+        state = (owner.state or "idle").lower()
+        if owner.capture is not None and getattr(owner.capture, "active", False) and state not in ("thinking",):
+            state = "listening"
+        if state in ("alert", "fault", "urgent"):
+            state = "error"
+        if state not in _ORB_PALETTES:
+            state = "idle"
+        primary, secondary = _ORB_PALETTES[state]
+        return primary, secondary, state
+
+    def paintEvent(self, event):
+        del event
+        owner = self._owner
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        primary, secondary, resolved_state = self._palette()
+        bob = math.sin(owner.phase) * 4.5
+        cx = self.width() / 2.0
+        cy = 90.0 + bob
+
+        # 0. Soft radial cyan/state rim glow aura behind the robot
+        aura = QRadialGradient(QPointF(cx, cy + 16), 86)
+        aura.setColorAt(0.0, QColor(primary.red(), primary.green(), primary.blue(), 64))
+        aura.setColorAt(0.55, QColor(secondary.red(), secondary.green(), secondary.blue(), 24))
+        aura.setColorAt(1.0, QColor(primary.red(), primary.green(), primary.blue(), 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(aura))
+        p.drawEllipse(QRectF(cx - 86, cy - 70, 172, 172))
+
+        # 1. Rotating Holographic Telemetry Ring + Live Audio Spectrum Arc
+        ring_color = QColor("#22d3ee") if owner.online else QColor("#64748b")
+        if resolved_state == "thinking":
+            ring_color = QColor("#a855f7")
+        elif resolved_state == "speaking":
+            ring_color = QColor("#34d399")
+        elif resolved_state == "error":
+            ring_color = QColor("#f43f5e")
+        elif resolved_state == "happy":
+            ring_color = QColor("#10e89b")
+
+        p.save()
+        p.translate(cx, cy + 16)
+        p.rotate(owner.ring_angle)
+        pen_hud = QPen(
+            QColor(ring_color.red(), ring_color.green(), ring_color.blue(), 125),
+            1.5,
+            Qt.PenStyle.DashLine,
+        )
+        p.setPen(pen_hud)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QRectF(-74, -74, 148, 148))
+
+        # Counter-rotating inner precision arc
+        p.rotate(-owner.ring_angle * 1.65)
+        p.setPen(QPen(QColor(ring_color.red(), ring_color.green(), ring_color.blue(), 60), 1.0))
+        p.drawArc(QRectF(-66, -66, 132, 132), 20 * 16, 110 * 16)
+        p.drawArc(QRectF(-66, -66, 132, 132), 200 * 16, 110 * 16)
+
+        # Live audio spectrum arc when capturing
+        if owner.capture is not None and getattr(owner.capture, "active", False):
+            amp = max(0.15, float(getattr(owner.capture, "audio_level", 0.0)))
+            span_deg = int(60 + amp * 260)
+            p.setPen(QPen(QColor("#22d3ee"), 3.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(QRectF(-80, -80, 160, 160), 0, span_deg * 16)
+        p.restore()
+
+        # 2. Pre-rendered Robot Head (white/silver helmet + antennas + visor) & Body
+        p.drawPixmap(int(cx - 70), int(cy - 82), owner.head_pm)
+        body_y = cy + 48.0 - bob * 0.35
+        p.drawPixmap(int(cx - 45), int(body_y - 8), owner.body_pm)
+
+        # Antenna tip glow LEDs
+        tip_glow = QColor(ring_color.red(), ring_color.green(), ring_color.blue(), 220 if owner.online else 120)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(tip_glow)
+        p.drawEllipse(QRectF(cx - 58, cy - 54, 8, 8))
+        p.drawEllipse(QRectF(cx + 50, cy - 54, 8, 8))
+
+        # Subtle glossy glass reflection highlight on the dark visor
+        p.setBrush(QColor(255, 255, 255, 22))
+        p.drawRoundedRect(QRectF(cx - 33, cy - 24, 66, 13), 6, 6)
+
+        # Chest Neural Link Core LED with soft halo
+        if owner.online:
+            led_color = QColor("#22c55e")
+        elif "AUTH" in owner._link_label.upper():
+            led_color = QColor("#fb7185")
+        else:
+            led_color = QColor("#f59e0b")
+        p.setBrush(QColor(led_color.red(), led_color.green(), led_color.blue(), 75))
+        p.drawEllipse(QRectF(cx - 8, body_y + 14, 16, 16))
+        p.setBrush(led_color)
+        p.drawEllipse(QRectF(cx - 4, body_y + 18, 8, 8))
+
+        # 3. Visor LED Eyes (breathing pulse + happy arc wink)
+        pulse = (math.sin(owner.phase * 3.2) * 2.2) if resolved_state in ("listening", "thinking", "speaking") else (
+            math.sin(owner.phase * 1.4) * 0.9
+        )
+        r = 11.5 + pulse
+        # Eye glow halo
+        p.setBrush(QColor(ring_color.red(), ring_color.green(), ring_color.blue(), 72))
+        p.drawEllipse(QRectF(cx - 20 - (r + 3.5), cy - 2 - (r + 3.5), (r + 3.5) * 2, (r + 3.5) * 2))
+        p.setBrush(ring_color)
+        p.drawEllipse(QRectF(cx - 20 - r, cy - 2 - r, r * 2, r * 2))
+
+        if resolved_state == "happy" or (
+            resolved_state == "idle" and owner.online and math.sin(owner.phase * 0.5) > 0.88
+        ):
+            p.setPen(QPen(ring_color, 4.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(cx + 8, cy - 9, 24, 20), 20 * 16, 140 * 16)
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(ring_color.red(), ring_color.green(), ring_color.blue(), 72))
+            p.drawEllipse(QRectF(cx + 20 - (r + 3.5), cy - 2 - (r + 3.5), (r + 3.5) * 2, (r + 3.5) * 2))
+            p.setBrush(ring_color)
+            p.drawEllipse(QRectF(cx + 20 - r, cy - 2 - r, r * 2, r * 2))
+
+        # 4. Floating White/Silver Paddles (arms) gently waving
+        wave = math.sin(owner.phase * 1.4) * 5.0
+        pad_grad = QLinearGradient(-9, -22, 9, 22)
+        pad_grad.setColorAt(0.0, QColor("#ffffff"))
+        pad_grad.setColorAt(1.0, QColor("#cbd5e1"))
+        p.setPen(QPen(QColor("#cbd5e1"), 1))
+        p.setBrush(QBrush(pad_grad))
+
+        p.save()
+        p.translate(cx - 52, body_y + 10 + wave)
+        p.rotate(-22)
+        p.drawRoundedRect(QRectF(-9, -22, 18, 44), 9, 9)
+        p.restore()
+
+        p.save()
+        p.translate(cx + 52, body_y + 10 - wave)
+        p.rotate(22)
+        p.drawRoundedRect(QRectF(-9, -22, 18, 44), 9, 9)
+        p.restore()
+        p.end()
+
+
+def _make_button_icon(attr: str) -> QIcon:
+    """Tiny crisp line icon per HUD control (text labels remain unchanged)."""
+    pm = QPixmap(32, 32)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(QColor("#9fe8ff"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    if attr == "btn_sys":
+        p.drawEllipse(QRectF(8, 8, 16, 16))
+        p.drawEllipse(QRectF(12.5, 12.5, 7, 7))
+    elif attr == "btn_scan":
+        for x0, y0, dx, dy in ((7, 7, 7, 0), (7, 7, 0, 7), (25, 7, -7, 0), (25, 7, 0, 7),
+                               (7, 25, 7, 0), (7, 25, 0, -7), (25, 25, -7, 0), (25, 25, 0, -7)):
+            p.drawLine(x0, y0, x0 + dx, y0 + dy)
+        p.drawLine(13, 16, 19, 16)
+        p.drawLine(16, 13, 16, 19)
+    elif attr == "btn_mic":
+        p.drawRoundedRect(QRectF(12, 6, 8, 13), 4, 4)
+        p.drawArc(QRectF(8, 11, 16, 15), 180 * 16, 180 * 16)
+        p.drawLine(16, 26, 16, 21)
+    elif attr == "btn_tasks":
+        for y in (9, 16, 23):
+            p.drawLine(7, y, 9, y)
+            p.drawLine(13, y, 25, y)
+    elif attr == "btn_vup":
+        p.drawLine(16, 25, 16, 8)
+        p.drawLine(10, 14, 16, 8)
+        p.drawLine(22, 14, 16, 8)
+    elif attr == "btn_vdn":
+        p.drawLine(16, 7, 16, 24)
+        p.drawLine(10, 18, 16, 24)
+        p.drawLine(22, 18, 16, 24)
+    elif attr == "btn_purge":
+        p.drawLine(10, 10, 22, 22)
+        p.drawLine(22, 10, 10, 22)
+    elif attr == "btn_home":
+        p.drawLine(6, 16, 16, 7)
+        p.drawLine(16, 7, 26, 16)
+        p.drawLine(9, 14, 9, 25)
+        p.drawLine(23, 14, 23, 25)
+        p.drawLine(9, 25, 23, 25)
+    elif attr == "btn_patrol":
+        p.drawEllipse(QRectF(7, 7, 18, 18))
+        p.drawEllipse(QRectF(14, 14, 4, 4))
+        p.drawLine(16, 7, 16, 3)
+        p.drawLine(25, 16, 29, 16)
+    elif attr == "btn_correct":
+        p.drawLine(9, 23, 12, 15)
+        p.drawLine(12, 15, 22, 6)
+        p.drawLine(22, 6, 26, 10)
+        p.drawLine(26, 10, 16, 19)
+        p.drawLine(16, 19, 9, 23)
+    p.end()
+    return QIcon(pm)
+
+
+# ---------------------------------------------------------------------------
+# Procedural Sci-Fi Orbital Robot Companion — compact rounded dock panel
+# ---------------------------------------------------------------------------
+class NovaOrbitalCompanion(QWidget):
+    card_update = pyqtSignal(str, str, str)  # kind ("present"|"confirmation"), header, content
+    notice = pyqtSignal(str, str)  # toast message, kind
+
+    def __init__(self):
+        super().__init__()
+        # Frameless translucent tool window; never maximized/fullscreen.
+        self.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+        )
+        # Must be set BEFORE show(): makes the window backdrop transparent so
+        # only our rounded panel painting is visible (no opaque white canvas).
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setAutoFillBackground(False)
+        self.setWindowTitle("N.O.V.A. Agent OS")
+        self.setFixedSize(HUD_WIDTH, HUD_HEIGHT)
 
         self.phase = 0.0
         self.ring_angle = 0.0
@@ -458,91 +1214,157 @@ class NovaOrbitalCompanion(QWidget):
         self.patrol_mode = False
         self.patrol_vx = -1.2
         self.patrol_vy = -0.6
-        self.menu_open = False
         self.drag_offset: Optional[QPoint] = None
         self._press_pt = QPoint()
         self._idle_started = time.monotonic()
         self._last_mouse_pos = QCursor.pos()
+        self._last_tick = time.monotonic()
         self._peek_active = False
-        self._peek_base_position = self.pos()
-        self._peek_target_position = QPoint(self.pos())
+        self._sleeping = False
+        self._clamping_move = False
+        self._window_screen_bound = False
+        self._peek_base_position = QPoint()
+        self._peek_target_position = QPoint()
         self._global_hotkey_id: Optional[int] = None
         self._hotkey_hook_installed = False
         self._hotkey_hook_cb = None
+        self._pending_command: Optional[str] = None
+        self._approval_context: Optional[str] = None
+        self._link_label = "OFFLINE"
+        self._was_online = False
+        self._offline_toast_shown = False
+        self._auth_toast_shown = False
+        self._bound_screens: set[int] = set()
+        self._clock_interval_ms = 40
         self.setWindowOpacity(1.0)
 
+        self.card = HologramCard()
+        self.correction_dialog = CorrectionDialog()
+        self.card_update.connect(self._apply_card_update)
+        self.notice.connect(self.show_toast)
+        self.correction_dialog.submitted.connect(self._submit_correction)
+        self.correction_dialog.cancelled.connect(lambda: self.show_toast("Correction cancelled", "info", 1600))
+
+        self._build_layout()
+        self._init_orbital_nodes()
+        self._build_toast()
+
+        # Original robot illustration (head + body pixmaps).
         self.head_pm = self._bake_head()
         self.body_pm = self._bake_body()
-        self.card = HologramCard()
 
         self.link = HubLinkThread(HUB_WS_URL)
         self.capture = PcmAudioCapture(self.link)
-
         self.link.link_status.connect(self.on_link)
         self.link.state_update.connect(self.on_state)
         self.link.telemetry_ready.connect(self.on_telemetry)
-        self.link.command_trigger.connect(run_spoke_action)
+        self.link.command_trigger.connect(self._on_hub_command)
+        self.link.confirmation_request.connect(self.on_confirmation_request)
         self.link.fault_alert.connect(self.on_fault)
-        self.link.start()
 
-        self._init_orbital_nodes()
+        # Restore last dragged desktop position, else dock bottom-right using
+        # availableGeometry (taskbar-safe) on first launch.
+        self._restore_or_dock()
+        self._apply_mask()
+        self._bind_screen_signals()
+
+        if os.environ.get("NOVA_HUD_AUTOCONNECT", "1").strip() != "0":
+            self.link.start()
         self._register_global_hotkey()
 
         self.clock = QTimer(self)
         self.clock.timeout.connect(self._tick)
-        self.clock.start(16)  # 60 FPS
+        # Started in showEvent (animations stay paused while hidden/idle).
 
-    def _register_global_hotkey(self):
-        # Opt-in global hotkey (Ctrl+Alt+N) via NOVA_ENABLE_GLOBAL_HOTKEY=1.
-        if os.environ.get("NOVA_ENABLE_GLOBAL_HOTKEY", "").strip() != "1":
-            return
-        try:
-            user32 = ctypes.windll.user32
-            if not user32.RegisterHotKey(self.winId(), HOTKEY_ID, MOD_ALT | MOD_CONTROL, VK_N):
-                # Registration failed; fall back safely (hotkey stays off).
-                return
-            self._global_hotkey_id = HOTKEY_ID
-            self._install_hotkey_hook()
-        except Exception:
-            self._global_hotkey_id = None
-            return
+    # -- layout / painting ----------------------------------------------------
 
-    def _install_hotkey_hook(self):
-        from ctypes import CFUNCTYPE, c_int, c_uint, c_long
+    def _build_layout(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 8, 10, 8)
+        root.setSpacing(4)
 
-        HookProcType = CFUNCTYPE(c_int, c_int, c_uint, c_long)
+        header = QHBoxLayout()
+        header.setContentsMargins(4, 0, 4, 0)
+        header.setSpacing(6)
+        self.title_lbl = QLabel("◈ N.O.V.A. // HYPERION")
+        self.title_lbl.setFixedHeight(20)
+        self.title_lbl.setStyleSheet(
+            "color: #22d3ee; font-family: Consolas; font-weight: bold; font-size: 11px; "
+            "background: rgba(5, 12, 25, 200); border: 1px solid rgba(34, 211, 238, 120); "
+            "border-radius: 9px; padding: 1px 8px;"
+        )
+        self.title_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.status_lbl = QLabel("● OFFLINE")
+        self.status_lbl.setFixedHeight(20)
+        self.status_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.status_lbl.setStyleSheet(
+            "color: #f59e0b; font-family: Consolas; font-weight: bold; font-size: 10.5px; "
+            "background: rgba(5, 12, 25, 200); border: 1px solid rgba(245, 158, 11, 140); "
+            "border-radius: 9px; padding: 1px 8px;"
+        )
+        self.status_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        header.addWidget(self.title_lbl)
+        header.addStretch()
+        header.addWidget(self.status_lbl)
+        root.addLayout(header)
 
-        def hook(nCode, wParam, lParam):
-            if wParam == WM_HOTKEY:
-                # Ctrl+Alt+N pressed: restore the full window.
-                QTimer.singleShot(0, self._restore_full_window)
-            return 0
+        # Original robot-flanked layout:
+        # Left column: SYS, MIC, VOL+, VOL-, HOME
+        # Center: Animated futuristic robot companion
+        # Right column: SCAN, TASKS, PURGE, CORRECT
+        # Bottom center: PATROL
+        bay = QHBoxLayout()
+        bay.setContentsMargins(0, 0, 0, 0)
+        bay.setSpacing(4)
 
-        hook_cb = HookProcType(hook)
-        if not ctypes.windll.user32.SetWindowsHookExW(self.winId(), hook_cb, WH_GETMESSAGE, 0):
-            return
-        self._hotkey_hook_installed = True
-        self._hotkey_hook_cb = hook_cb
-        # Strongly retain the callback so it cannot be garbage collected
-        # while the Win32 hook is installed.
-        _HOTKEY_HOOK_CALLBACKS.add(hook_cb)
+        self.left_col = QVBoxLayout()
+        self.left_col.setContentsMargins(0, 0, 0, 0)
+        self.left_col.setSpacing(6)
+        self.left_col.addStretch(1)
 
-    def _unregister_global_hotkey(self):
-        if self._global_hotkey_id is not None:
-            try:
-                ctypes.windll.user32.UnregisterHotKey(self.winId(), self._global_hotkey_id)
-            except Exception:
-                pass
-            self._global_hotkey_id = None
-        if self._hotkey_hook_installed:
-            try:
-                ctypes.windll.user32.UnregisterWindowsHookExW(self.winId(), self._hotkey_hook_cb, WH_GETMESSAGE)
-            except Exception:
-                pass
-            self._hotkey_hook_installed = False
-            if self._hotkey_hook_cb is not None:
-                _HOTKEY_HOOK_CALLBACKS.discard(self._hotkey_hook_cb)
-                self._hotkey_hook_cb = None
+        self.right_col = QVBoxLayout()
+        self.right_col.setContentsMargins(0, 0, 0, 0)
+        self.right_col.setSpacing(10)
+        self.right_col.addStretch(1)
+
+        self.orb = OrbCanvas(self)
+
+        bay.addLayout(self.left_col, 0)
+        bay.addWidget(self.orb, 1, Qt.AlignmentFlag.AlignCenter)
+        bay.addLayout(self.right_col, 0)
+        root.addLayout(bay, 1)
+
+        self.bottom_row = QHBoxLayout()
+        self.bottom_row.setContentsMargins(0, 0, 0, 0)
+        self.bottom_row.addStretch(1)
+        self.bottom_row.addStretch(1)
+        root.addLayout(self.bottom_row)
+
+        self.footer_lbl = QLabel("STATE: idle // LINK: offline")
+        self.footer_lbl.setFixedHeight(16)
+        self.footer_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
+        self.footer_lbl.setStyleSheet(
+            "color: #cbd5e1; font-family: Consolas; font-size: 9.5px; "
+            "background: rgba(5, 12, 25, 190); border: 1px solid rgba(34, 211, 238, 80); "
+            "border-radius: 8px; padding: 0px 8px;"
+        )
+        self.footer_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        root.addWidget(self.footer_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
+
+    def _build_toast(self) -> None:
+        self.toast_lbl = QLabel("", self)
+        self.toast_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.toast_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.toast_lbl.setWordWrap(False)
+        self.toast_lbl.setStyleSheet(
+            "QLabel { background: rgba(5, 15, 30, 245); color: #e0f7ff; "
+            "border: 1px solid #22d3ee; border-radius: 9px; padding: 4px 12px; "
+            "font-family: Consolas; font-size: 10px; font-weight: bold; }"
+        )
+        self.toast_lbl.hide()
+        self._toast_timer = QTimer(self)
+        self._toast_timer.setSingleShot(True)
+        self._toast_timer.timeout.connect(self._hide_toast)
 
     def _bake_head(self) -> QPixmap:
         pm = QPixmap(140, 145)
@@ -597,86 +1419,1014 @@ class NovaOrbitalCompanion(QWidget):
         return pm
 
     def _init_orbital_nodes(self):
-        style = (
-            "QPushButton { background-color: rgba(8, 15, 30, 238); color: #cffafe; "
-            "border: 1.5px solid #22d3ee; border-radius: 14px; font-family: Consolas; "
-            "font-size: 13px; font-weight: bold; padding: 3px 6px; }"
-            "QPushButton:hover { background-color: #0891b2; color: white; }"
+        # Restored original pill/capsule button styling: dark navy fill,
+        # bright cyan glowing outline, crisp white uppercase bold label.
+        self._button_style = (
+            "QPushButton { background-color: rgba(6, 14, 30, 240); color: #f0f9ff; "
+            "border: 1.6px solid #22d3ee; border-radius: 17px; font-family: Consolas; "
+            "font-size: 10.5px; font-weight: bold; padding: 2px 5px; }"
+            "QPushButton:hover { background-color: rgba(8, 145, 178, 240); border-color: #67e8f9; color: #ffffff; }"
+            "QPushButton:pressed { background-color: #155e75; border-color: #cffafe; }"
+            "QPushButton:focus { border: 2px solid #f8fafc; background-color: rgba(14, 116, 144, 230); }"
+            "QPushButton:disabled { color: #64748b; border-color: #334155; background-color: rgba(8, 18, 36, 140); }"
         )
-        self.btn_sys = QPushButton("SYS", self)
-        self.btn_mic = QPushButton("MIC", self)
-        self.btn_vup = QPushButton("VOL+", self)
-        self.btn_vdn = QPushButton("VOL-", self)
-        self.btn_home = QPushButton("HOME", self)
-        self.btn_patrol = QPushButton("PATROL", self)
-        self.btn_scan = QPushButton("SCAN", self)
-        self.btn_tasks = QPushButton("TASKS", self)
-        self.btn_purge = QPushButton("PURGE", self)
-        self.btn_correct = QPushButton("CORRECT", self)
-
-        # Curved orbital command arc around the robot
-        self.nodes = [
-            (self.btn_sys, 26, 24),
-            (self.btn_mic, 8, 66),
-            (self.btn_vup, 4, 110),
-            (self.btn_vdn, 12, 154),
-            (self.btn_home, 42, 194),
-            (self.btn_patrol, 108, 224),
-            (self.btn_scan, 174, 24),
-            (self.btn_tasks, 174, 66),
-            (self.btn_purge, 174, 108),
-            (self.btn_correct, 174, 150),
+        tooltips = {
+            "SYS": "Stream system audio (loopback) to the Neural Hub",
+            "SCAN": "Capture the screen and run optical analysis",
+            "MIC": "Stream live microphone audio to the Hub",
+            "TASKS": "Show active missions from the local Hub",
+            "VOL+": "Increase system volume (local command choke point)",
+            "VOL-": "Decrease system volume (local command choke point)",
+            "PURGE": "Privacy purge: wipe memories, missions and learning state",
+            "HOME": "Go to desktop (high-impact: requires explicit approval)",
+            "PATROL": "Toggle autonomous screen-edge patrol",
+            "CORRECT": "Teach N.O.V.A. a preferred term or name",
+        }
+        self._button_specs = [
+            ("SYS", "btn_sys", self._on_sys_clicked),
+            ("MIC", "btn_mic", self._on_mic_clicked),
+            ("VOL+", "btn_vup", lambda: self._run_local_action("volume_up")),
+            ("VOL-", "btn_vdn", lambda: self._run_local_action("volume_down")),
+            ("HOME", "btn_home", self._on_home_clicked),
+            ("SCAN", "btn_scan", self.scan_screen),
+            ("TASKS", "btn_tasks", self.show_tasks),
+            ("PURGE", "btn_purge", self._on_purge_clicked),
+            ("CORRECT", "btn_correct", self.correct_term),
+            ("PATROL", "btn_patrol", self.toggle_patrol),
         ]
-        for b, x, y in self.nodes:
-            b.setGeometry(x, y, 78, 34)
-            b.setStyleSheet(style)
-            b.hide()
+        left_keys = {"btn_sys", "btn_mic", "btn_vup", "btn_vdn", "btn_home"}
+        right_keys = {"btn_scan", "btn_tasks", "btn_purge", "btn_correct"}
 
-        self.btn_sys.clicked.connect(lambda: self.toggle_capture(loopback=True))
-        self.btn_mic.clicked.connect(lambda: self.toggle_capture(loopback=False))
-        self.btn_vup.clicked.connect(lambda: run_spoke_action("volume_up"))
-        self.btn_vdn.clicked.connect(lambda: run_spoke_action("volume_down"))
-        self.btn_home.clicked.connect(lambda: run_spoke_action("go_home"))
-        self.btn_patrol.clicked.connect(self.toggle_patrol)
-        self.btn_scan.clicked.connect(self.scan_screen)
-        self.btn_tasks.clicked.connect(self.show_tasks)
-        self.btn_purge.clicked.connect(self.purge_data)
-        self.btn_correct.clicked.connect(self.correct_term)
-        self.card.approve_btn.clicked.connect(self.approve_current_action)
-        self.card.cancel_btn.clicked.connect(self.reject_current_action)
+        for label, attr, handler in self._button_specs:
+            btn = QPushButton(label, self)
+            btn.setObjectName(attr)
+            btn.setFixedHeight(34)
+            btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(self._button_style)
+            btn.setToolTip(tooltips[label])
+            btn.setAccessibleName(f"N.O.V.A. {label}")
+            btn.setIcon(_make_button_icon(attr))
+            btn.setIconSize(QSize(11, 11))
+            btn.clicked.connect(handler)
+            setattr(self, attr, btn)
+            if attr in left_keys:
+                btn.setFixedWidth(74)
+                self.left_col.addWidget(btn)
+            elif attr in right_keys:
+                btn.setFixedWidth(94)
+                self.right_col.addWidget(btn)
+            else:
+                # Bottom center: PATROL
+                btn.setFixedWidth(124)
+                self.bottom_row.insertWidget(1, btn)
+
+        self.left_col.addStretch(1)
+        self.right_col.addStretch(1)
+
+        self.card.approve_btn.clicked.connect(self.approve_pending_command)
+        self.card.cancel_btn.clicked.connect(self.reject_pending_command)
+
+    def _apply_mask(self):
+        """Composite click-through mask covering only floating robot, buttons, and pills."""
+        region = QRegion()
+        if self.layout() is not None:
+            self.layout().activate()
+
+        # 1. Floating capsule buttons (rounded pill shapes)
+        for _, attr, _ in getattr(self, "_button_specs", []):
+            btn = getattr(self, attr, None)
+            if btn is not None and btn.isVisible():
+                g = btn.geometry()
+                if not g.isEmpty():
+                    path = QPainterPath()
+                    path.addRoundedRect(QRectF(g).adjusted(-1, -1, 1, 1), g.height() / 2.0, g.height() / 2.0)
+                    region = region.united(QRegion(path.toFillPolygon().toPolygon()))
+
+        # 2. Central robot companion + holographic ring aura
+        orb = getattr(self, "orb", None)
+        if orb is not None and orb.isVisible():
+            og = orb.geometry()
+            if not og.isEmpty():
+                cx = og.left() + og.width() / 2.0
+                cy = og.top() + 106.0
+                rx = og.width() / 2.0 - 2.0
+                ry = min(og.height() / 2.0, 96.0)
+                path = QPainterPath()
+                path.addEllipse(QPointF(cx, cy), rx, ry)
+                region = region.united(QRegion(path.toFillPolygon().toPolygon()))
+
+        # 3. Compact header/footer/toast status pills
+        for lbl_name, radius in (("title_lbl", 9), ("status_lbl", 9), ("footer_lbl", 8), ("toast_lbl", 8)):
+            lbl = getattr(self, lbl_name, None)
+            if lbl is not None and lbl.isVisible():
+                if lbl_name == "footer_lbl" and getattr(self, "toast_lbl", None) is not None and self.toast_lbl.isVisible():
+                    continue
+                lg = lbl.geometry()
+                if not lg.isEmpty():
+                    path = QPainterPath()
+                    path.addRoundedRect(QRectF(lg).adjusted(-1, -1, 1, 1), radius, radius)
+                    region = region.united(QRegion(path.toFillPolygon().toPolygon()))
+
+        if region.isEmpty():
+            region = _rounded_region(self.width(), self.height(), PANEL_RADIUS, 1)
+        self.setMask(region)
+
+    def _set_controls_visible(self, visible: bool) -> None:
+        """Show or collapse header pill, footer pill, and button bars (keep robot visible)."""
+        show = bool(visible)
+        for lbl_name in ("title_lbl", "status_lbl", "footer_lbl"):
+            lbl = getattr(self, lbl_name, None)
+            if lbl is not None:
+                lbl.setVisible(show)
+        for _, attr, _ in getattr(self, "_button_specs", []):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setVisible(show)
+        self._apply_mask()
+
+    def _enter_sleep_mode(self) -> None:
+        """Collapse surrounding chrome so only the robot companion stays visible on-screen."""
+        if self._sleeping:
+            return
+        self._sleeping = True
+        self._peek_active = True
+        self._set_controls_visible(False)
+        self.setWindowOpacity(0.88)
+        self._sync_clock_state()
+        self.orb.update()
+
+    def _wake_controls(self) -> None:
+        """Restore header, footer, and button bars and re-sync the click-through mask."""
+        changed = self._sleeping or self._peek_active
+        self._sleeping = False
+        self._peek_active = False
+        if changed:
+            self._set_controls_visible(True)
+        self.setWindowOpacity(1.0)
+        self._idle_started = time.monotonic()
+        self._last_mouse_pos = QCursor.pos()
+        if changed:
+            self._sync_clock_state()
+            self.orb.update()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not self._platform_is_offscreen() and self.isVisible() and self.drag_offset is None:
+            self._ensure_on_screen()
+        self._apply_mask()
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        if self._clamping_move or self._platform_is_offscreen() or not self.isVisible():
+            return
+        if self.drag_offset is not None:
+            return
+        self._ensure_on_screen()
+
+    # -- status/toast helpers -------------------------------------------------
+    def show_toast(self, msg: str, kind: str = "info", ms: int = 2800) -> None:
+        text = str(msg or "").strip()
+        if not text:
+            return
+        colors = {
+            "warn": ("rgba(30, 22, 4, 246)", "#f59e0b", "#ffe8b8"),
+            "error": ("rgba(34, 8, 16, 246)", "#fb7185", "#ffe1e8"),
+            "ok": ("rgba(4, 26, 20, 246)", "#34d399", "#d1fae5"),
+            "info": ("rgba(5, 15, 30, 246)", "#22d3ee", "#e0f7ff"),
+        }
+        bg, border, fg = colors.get(kind, colors["info"])
+        if len(text) > 62:
+            text = text[:59].rstrip() + "..."
+        self.toast_lbl.setStyleSheet(
+            f"QLabel {{ background: {bg}; color: {fg}; border: 1px solid {border}; "
+            "border-radius: 8px; padding: 2px 10px; font-family: Consolas; font-size: 9.5px; font-weight: bold; }"
+        )
+        self.toast_lbl.setText(text)
+        self.toast_lbl.adjustSize()
+        max_w = self.width() - 28
+        if self.toast_lbl.width() > max_w:
+            self.toast_lbl.setFixedWidth(max_w)
+        x = max(14, (self.width() - self.toast_lbl.width()) // 2)
+        y = max(8, self.height() - self.toast_lbl.height() - 6)
+        self.toast_lbl.move(x, y)
+        if hasattr(self, "footer_lbl"):
+            self.footer_lbl.setStyleSheet(
+                "color: transparent; font-family: Consolas; font-size: 9.5px; background: transparent; border: none;"
+            )
+        self.toast_lbl.show()
+        self.toast_lbl.raise_()
+        self._apply_mask()
+        self._toast_timer.start(max(600, int(ms)))
+
+    def _hide_toast(self) -> None:
+        self.toast_lbl.hide()
+        if hasattr(self, "footer_lbl"):
+            self.footer_lbl.setStyleSheet(
+                "color: #cbd5e1; font-family: Consolas; font-size: 9.5px; "
+                "background: rgba(5, 12, 25, 190); border: 1px solid rgba(34, 211, 238, 80); "
+                "border-radius: 8px; padding: 0px 8px;"
+            )
+            self.footer_lbl.setVisible(not self._sleeping)
+        self._apply_mask()
+
+    def _set_status_badge(self, text: str, color: str) -> None:
+        self.status_lbl.setText(text)
+        self.status_lbl.setStyleSheet(
+            f"color: {color}; font-family: Consolas; font-weight: bold; font-size: 10.5px; "
+            f"background: rgba(5, 12, 25, 200); border: 1px solid {color}; "
+            "border-radius: 9px; padding: 1px 8px;"
+        )
+        if self.isVisible():
+            self._apply_mask()
+
+    # -- show/paint events ----------------------------------------------------
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._bind_window_screen_signal()
+        self._ensure_on_screen()
+        self._apply_mask()
+        self._last_tick = time.monotonic()
+        self._sync_clock_state()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.clock.stop()
+
+    def paintEvent(self, event):
+        """Purely transparent backdrop — only robot, capsule buttons, and pills render."""
+        del event
+        p = QPainter(self)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        p.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        p.end()
+
+    # -- screen / multi-monitor / position persistence ------------------------
+    def _platform_is_offscreen(self) -> bool:
+        try:
+            return QApplication.platformName().lower() == "offscreen"
+        except Exception:
+            return False
+
+    def _position_file(self) -> Path:
+        return runtime_dir() / "hud_position.json"
+
+    def _reset_saved_position(self) -> None:
+        try:
+            self._position_file().unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _is_within_available_geometry(self, pos: QPoint, screen) -> bool:
+        if screen is None:
+            return False
+        geo = screen.availableGeometry()
+        return (
+            pos.x() >= geo.left()
+            and pos.y() >= geo.top()
+            and pos.x() + self.width() <= geo.right() + 1
+            and pos.y() + self.height() <= geo.bottom() + 1
+        )
+
+    def _restore_or_dock(self) -> None:
+        restored = False
+        if not self._platform_is_offscreen() and os.environ.get("NOVA_HUD_RESTORE_POSITION", "1").strip() != "0":
+            restored = self._restore_saved_position()
+        if not restored:
+            self._dock_to_screen()
+        self._ensure_on_screen()
+
+    def _restore_saved_position(self) -> bool:
+        try:
+            data = json.loads(self._position_file().read_text(encoding="utf-8"))
+            x, y = int(data["x"]), int(data["y"])
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
+        target = QPoint(x, y)
+        screen = QApplication.screenAt(target + QPoint(self.width() // 2, self.height() // 2))
+        if screen is None or not self._is_within_available_geometry(target, screen):
+            # Saved on a disconnected monitor or out of bounds: reset saved file and dock.
+            self._reset_saved_position()
+            return False
+        clamped = self._clamp_to_available_geometry(target, screen)
+        self._move_clamped(clamped)
+        self._peek_base_position = QPoint(clamped)
+        self._peek_target_position = QPoint(clamped)
+        return True
+
+    def _move_clamped(self, pos: QPoint) -> None:
+        self._clamping_move = True
+        try:
+            self.move(pos)
+        finally:
+            self._clamping_move = False
+
+    def _ensure_on_screen(self, screen=None) -> None:
+        screen = screen or self._screen_for_window() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        clamped = self._clamp_to_available_geometry(self.pos(), screen)
+        if clamped != self.pos():
+            self._move_clamped(clamped)
+            self._peek_base_position = QPoint(clamped)
+            self._peek_target_position = QPoint(clamped)
+
+    def _save_position(self) -> None:
+        if self._platform_is_offscreen() or os.environ.get("NOVA_HUD_SAVE_POSITION", "1").strip() == "0":
+            return
+        try:
+            screen = self._screen_for_window()
+            payload = {
+                "x": int(self.x()),
+                "y": int(self.y()),
+                "screen": screen.name() if screen is not None else "",
+                "updated_at": int(time.time()),
+            }
+            path = self._position_file()
+            tmp = path.with_suffix(f".json.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    def _screen_for_window(self):
+        center = self.frameGeometry().center()
+        return QApplication.screenAt(center) or QApplication.primaryScreen()
+
+    def _screen_for_point(self, point: QPoint):
+        return QApplication.screenAt(point) or QApplication.primaryScreen()
+
+    def _clamp_to_available_geometry(self, pos: QPoint, screen=None) -> QPoint:
+        screen = screen or self._screen_for_point(pos + QPoint(self.width() // 2, self.height() // 2))
+        if screen is None:
+            return pos
+        geo = screen.availableGeometry()
+        x = max(geo.left(), min(pos.x(), geo.right() - self.width() + 1))
+        y = max(geo.top(), min(pos.y(), geo.bottom() - self.height() + 1))
+        return QPoint(x, y)
+
+    def _dock_to_screen(self, screen=None) -> None:
+        screen = screen or QApplication.primaryScreen()
+        if screen is None:
+            return
+        geo = screen.availableGeometry()
+        x = max(geo.left(), geo.right() - self.width() - DOCK_MARGIN + 1)
+        y = max(geo.top(), geo.bottom() - self.height() - DOCK_MARGIN + 1)
+        self._move_clamped(QPoint(x, y))
+        self._peek_base_position = QPoint(x, y)
+        self._peek_target_position = QPoint(x, y)
+
+    def _snap_to_nearest_edge(self) -> None:
+        screen = self._screen_for_window()
+        if screen is None:
+            return
+        geo = screen.availableGeometry()
+        pos = self._clamp_to_available_geometry(self.pos(), screen)
+        left = abs(pos.x() - geo.left())
+        right = abs(geo.right() - (pos.x() + self.width() - 1))
+        top = abs(pos.y() - geo.top())
+        bottom = abs(geo.bottom() - (pos.y() + self.height() - 1))
+        nearest = min((left, "left"), (right, "right"), (top, "top"), (bottom, "bottom"))[1]
+        x, y = pos.x(), pos.y()
+        if nearest == "left":
+            x = geo.left() + DOCK_MARGIN
+        elif nearest == "right":
+            x = geo.right() - self.width() - DOCK_MARGIN + 1
+        elif nearest == "top":
+            y = geo.top() + DOCK_MARGIN
+        else:
+            y = geo.bottom() - self.height() - DOCK_MARGIN + 1
+        snapped = self._clamp_to_available_geometry(QPoint(x, y), screen)
+        self._move_clamped(snapped)
+        self._peek_base_position = QPoint(snapped)
+        self._peek_target_position = QPoint(snapped)
+        self._save_position()
+
+    def _bind_window_screen_signal(self) -> None:
+        if self._window_screen_bound:
+            return
+        handle = self.windowHandle()
+        if handle is None:
+            return
+        try:
+            handle.screenChanged.connect(self._on_screen_geometry_changed)
+            self._window_screen_bound = True
+        except Exception:
+            pass
+
+    def _bind_screen_signals(self) -> None:
+        app = QApplication.instance()
+        if app is None:
+            return
+        for screen in QApplication.screens():
+            self._bind_single_screen(screen)
+        try:
+            app.screenAdded.connect(self._bind_single_screen)
+            app.primaryScreenChanged.connect(self._on_primary_screen_changed)
+        except Exception:
+            pass
+
+    def _bind_single_screen(self, screen) -> None:
+        if screen is None:
+            return
+        key = id(screen)
+        if key in self._bound_screens:
+            return
+        self._bound_screens.add(key)
+        for signal_name in (
+            "availableGeometryChanged",
+            "geometryChanged",
+            "logicalDotsPerInchChanged",
+            "physicalDotsPerInchChanged",
+        ):
+            signal = getattr(screen, signal_name, None)
+            if signal is not None:
+                try:
+                    signal.connect(self._on_screen_geometry_changed)
+                except Exception:
+                    pass
+
+    def _on_primary_screen_changed(self, *args) -> None:
+        del args
+        self._on_screen_geometry_changed()
+
+    def _on_screen_geometry_changed(self, *args) -> None:
+        del args
+        if not self.isVisible() or self._platform_is_offscreen():
+            return
+        screen = self._screen_for_window() or QApplication.primaryScreen()
+        if self.drag_offset is None and not self.patrol_mode:
+            self._ensure_on_screen(screen)
+        self._apply_mask()
+        self.update()
+
+
+    # -- local actions (all routed through core.command_executor) -------------
+
+    def _present_card(self, header: str, content: str) -> None:
+        self.card_update.emit("present", header, content)
+
+    def _run_local_action(self, cmd: str, confirmed: bool = False) -> str:
+        self._restore_full_window()
+        detail = run_spoke_action(cmd, confirmed=confirmed is True)
+        self.footer_lbl.setText(f"STATE: {cmd} // {detail[:38]}")
+        kind = "ok" if ("executed" in detail.lower() or "approved" in detail.lower()) else "warn"
+        if "blocked" in detail.lower() or "held" in detail.lower():
+            kind = "error"
+        self.show_toast(detail, kind, 2600)
+        QTimer.singleShot(3200, self._refresh_footer)
+        return detail
+
+    def _on_hub_command(self, cmd: str, confirmed: bool) -> None:
+        self._restore_full_window()
+        detail = run_spoke_action(cmd, confirmed=confirmed is True)
+        self.footer_lbl.setText(f"STATE: {cmd} // {detail[:38]}")
+        lowered = detail.lower()
+        kind = "error" if ("blocked" in lowered or "held" in lowered) else "ok"
+        self.show_toast(detail, kind, 2600)
+        QTimer.singleShot(3200, self._refresh_footer)
+
+    def _on_sys_clicked(self):
+        self.toggle_capture(loopback=True)
+
+    def _on_mic_clicked(self):
+        self.toggle_capture(loopback=False)
+
+    def _on_home_clicked(self):
+        # High-impact command: explicit dark-card approval required in the HUD.
+        self._restore_full_window()
+        self._begin_confirmation(
+            "go_home",
+            "HIGH-IMPACT COMMAND // GO_HOME\n\n"
+            "Minimize all windows and return to the desktop (Win+D)?\n"
+            "This local OS action requires explicit approval and will auto-deny "
+            f"after {int(APPROVAL_TIMEOUT_SECONDS)}s.",
+            "local",
+        )
 
     def toggle_patrol(self):
+        self._restore_full_window()
         self.patrol_mode = not self.patrol_mode
         self.btn_patrol.setText("LOCK" if self.patrol_mode else "PATROL")
+        if self.patrol_mode:
+            self._peek_active = False
+            self.setWindowOpacity(1.0)
+            self.show_toast("AUTONOMOUS EDGE PATROL ACTIVE", "info", 1800)
+        else:
+            clamped = self._clamp_to_available_geometry(self.pos())
+            self.move(clamped)
+            self._peek_base_position = QPoint(clamped)
+            self._peek_target_position = QPoint(clamped)
+            self.show_toast("PATROL LOCKED", "info", 1400)
+        self._refresh_footer()
+        self._sync_clock_state()
 
-    def _hub_request(self, path: str, method: str = "GET", payload: Optional[dict] = None) -> dict:
-        url = "http://127.0.0.1:8000" + path
+    # -- hub communication ----------------------------------------------------
+    def _hub_headers(self) -> dict:
         token = os.environ.get("NOVA_ACCESS_TOKEN", "").strip()
         headers = {"Content-Type": "application/json"}
         if token:
             headers["Authorization"] = "Bearer " + token
+        return headers
+
+    def _format_hub_error(self, exc: Exception) -> str:
+        if isinstance(exc, urllib.error.HTTPError):
+            if exc.code in (401, 403):
+                return "AUTH ERROR — check NOVA_ACCESS_TOKEN"
+            detail = ""
+            try:
+                raw = exc.read().decode("utf-8", errors="replace")[:200]
+                try:
+                    parsed = json.loads(raw)
+                    detail = str(parsed.get("detail", raw)) if isinstance(parsed, dict) else raw
+                except ValueError:
+                    detail = raw
+            except Exception:
+                detail = ""
+            return f"Hub rejected request ({exc.code})" + (f": {detail}" if detail else "")
+        if isinstance(exc, urllib.error.URLError) or isinstance(exc, TimeoutError):
+            return "HUB OFFLINE — unable to reach Neural Hub"
+        return str(exc) or type(exc).__name__
+
+    def _hub_request(self, path: str, method: str = "GET", payload: Optional[dict] = None) -> dict:
+        url = _hub_http_base() + path
         body = None if payload is None else json.dumps(payload).encode("utf-8")
-        request = urllib.request.Request(url, data=body, headers=headers, method=method)
-        with urllib.request.urlopen(request, timeout=15) as response:
+        request = urllib.request.Request(url, data=body, headers=self._hub_headers(), method=method)
+        with urllib.request.urlopen(request, timeout=30) as response:
             return json.loads(response.read().decode("utf-8"))
 
-    def _clamp_to_available_geometry(self, pos: QPoint) -> QPoint:
-        screen = QApplication.primaryScreen()
-        if screen is None:
-            return pos
-        geo = screen.availableGeometry()
-        x = max(geo.left(), min(pos.x(), geo.right() - self.width()))
-        y = max(geo.top(), min(pos.y(), geo.bottom() - self.height()))
-        return QPoint(x, y)
+    def _hub_upload(
+        self,
+        path: str,
+        *,
+        fields: dict,
+        file_bytes: bytes,
+        filename: str,
+        content_type: str,
+    ) -> dict:
+        boundary = "----NovaBoundary" + uuid.uuid4().hex
+        body = bytearray()
+        for key, value in fields.items():
+            body.extend(
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n".encode(
+                    "utf-8"
+                )
+            )
+        body.extend(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n"
+            f"Content-Type: {content_type}\r\n\r\n".encode("utf-8")
+        )
+        body.extend(file_bytes)
+        body.extend(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+        headers = self._hub_headers()
+        headers["Content-Type"] = f"multipart/form-data; boundary={boundary}"
+        request = urllib.request.Request(
+            _hub_http_base() + path, data=bytes(body), headers=headers, method="POST"
+        )
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.loads(response.read().decode("utf-8"))
 
+    def _require_online(self, action_label: str) -> bool:
+        if self.online:
+            return True
+        message = "HUB OFFLINE — reconnecting in background"
+        if "AUTH" in self._link_label.upper():
+            message = "AUTH REQUIRED — check NOVA_ACCESS_TOKEN"
+        self.show_toast(message, "warn", 2800)
+        self._present_card("LINK OFFLINE", f"Neural Hub offline.\n{action_label} is unavailable until the link reconnects.")
+        return False
+
+    # -- approval card flow ---------------------------------------------------
+    def _apply_card_update(self, kind: str, header: str, content: str):
+        if kind == "confirmation":
+            self._begin_confirmation(header, content, "hub")
+        else:
+            # Never overwrite an approval card that is still awaiting a decision.
+            if self._approval_context and self.card.current_command:
+                self.show_toast(f"{header} ready", "info", 1800)
+                return
+            self.card.present(content, self.pos(), header)
+
+    def _begin_confirmation(self, cmd: str, summary: str, context: str) -> None:
+        self._restore_full_window()
+        self._pending_command = cmd
+        self._approval_context = context
+        self.card.show_confirmation(
+            summary,
+            cmd,
+            self.pos(),
+            timeout_seconds=APPROVAL_TIMEOUT_SECONDS,
+            on_timeout=self._on_approval_timeout,
+        )
+
+    def on_confirmation_request(self, cmd: str):
+        cmd = (cmd or "").strip().lower()
+        if not cmd:
+            return
+        self._restore_full_window()
+        self._begin_confirmation(
+            cmd,
+            f"HIGH-IMPACT COMMAND // {cmd.upper()}\n\n"
+            f"High-impact command '{cmd.upper()}' requires your explicit confirmation.\n"
+            "Approve to dispatch it through the secure Hub command choke point, or Deny. "
+            f"Auto-denies after {int(APPROVAL_TIMEOUT_SECONDS)}s.",
+            "hub",
+        )
+
+    def approve_pending_command(self):
+        cmd = self._pending_command or self.card.current_command
+        context = self._approval_context or "hub"
+        if not cmd:
+            return
+        self._pending_command = None
+        self._approval_context = None
+
+        if context == "local":
+            self.card.set_busy(False)
+            detail = run_spoke_action(cmd, confirmed=True)
+            self.footer_lbl.setText(f"STATE: {cmd} // {detail[:38]}")
+            kind = "error" if ("blocked" in detail.lower() or "held" in detail.lower()) else "ok"
+            self.card.present(f"{cmd.upper()} approved.\n{detail}", self.pos(), "COMMAND APPROVED")
+            self.show_toast(detail, kind, 2600)
+            QTimer.singleShot(3200, self._refresh_footer)
+            return
+
+        if not self.online:
+            self.card.set_busy(False)
+            self.card.present(
+                "Neural Hub is offline. Approval could not be delivered.", self.pos(), "APPROVAL FAILED"
+            )
+            self.show_toast("HUB OFFLINE — approval not sent", "warn", 2800)
+            return
+
+        self.card.set_busy(True)
+
+        if context == "purge":
+            def purge_worker():
+                try:
+                    result = self._hub_request("/api/compliance/purge", "POST", {"confirm": True})
+                    content = (
+                        "Memory vault purged.\n"
+                        f"Episodes deleted: {result.get('episodes_deleted', 0)}\n"
+                        f"Missions deleted: {result.get('missions_deleted', 0)}"
+                    )
+                    self.card_update.emit("present", "PRIVACY PURGE", content)
+                    self.notice.emit("Vault purged", "ok")
+                except Exception as exc:
+                    detail = self._format_hub_error(exc)
+                    self.card_update.emit("present", "PRIVACY PURGE", "Purge failed: " + detail)
+                    self.notice.emit(detail, "error")
+
+            threading.Thread(target=purge_worker, daemon=True).start()
+            return
+
+        def worker():
+            try:
+                result = self._hub_request(
+                    "/api/spokes/dispatch", "POST", {"command": cmd, "confirmed": True}
+                )
+                if result.get("status") == "confirmation_required":
+                    self.card_update.emit(
+                        "present",
+                        "APPROVAL FAILED",
+                        f"{cmd.upper()} was not accepted; confirmation was not applied.",
+                    )
+                    return
+                self.card_update.emit(
+                    "present",
+                    "COMMAND APPROVED",
+                    f"{cmd.upper()} -> {result.get('status', 'dispatched')} "
+                    f"(delivered: {result.get('count', 0)})",
+                )
+                self.notice.emit(f"{cmd.upper()} dispatched", "ok")
+            except Exception as exc:
+                detail = self._format_hub_error(exc)
+                self.card_update.emit("present", "APPROVAL FAILED", detail)
+                self.notice.emit(detail, "error")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def reject_pending_command(self):
+        self._pending_command = None
+        self._approval_context = None
+        self.card.set_busy(False)
+        self.card.present("High-impact command denied.", self.pos(), "COMMAND CANCELLED")
+        self.show_toast("Command denied", "warn", 1800)
+
+    def _on_approval_timeout(self) -> None:
+        self._pending_command = None
+        self._approval_context = None
+        self.card.set_busy(False)
+        self.card.present("Approval timed out — high-impact command denied.", self.pos(), "CONFIRMATION TIMED OUT")
+        self.show_toast("Approval timed out — denied", "warn", 2600)
+
+    # -- HUD actions (v5 Hub API) ---------------------------------------------
+
+    def scan_screen(self) -> None:
+        self._restore_full_window()
+        if not self._require_online("Screen scan"):
+            return
+        self._present_card("SCREEN SCAN", "Capturing screen for vision analysis...")
+
+        # Qt screen capture must happen on the GUI thread before handing bytes
+        # to the background upload worker.
+        screen = QApplication.primaryScreen()
+        try:
+            pixmap = screen.grabWindow(0) if screen is not None else None
+            if pixmap is None or pixmap.isNull():
+                raise RuntimeError("Screen capture unavailable")
+            buffer = QBuffer()
+            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+            if not pixmap.save(buffer, "PNG"):
+                raise RuntimeError("Failed to encode screen capture")
+            png_bytes = bytes(buffer.data())
+            buffer.close()
+        except Exception as exc:
+            self._present_card("SCREEN SCAN", "Scan unavailable: " + str(exc))
+            self.show_toast("Screen capture failed", "error", 2400)
+            return
+
+        def worker() -> None:
+            try:
+                result = self._hub_upload(
+                    "/api/vision/analyze",
+                    fields={
+                        "prompt": "Analyze this Windows screen snapshot for visible errors, code issues, and the next practical action.",
+                        "platform": "windows-hud",
+                    },
+                    file_bytes=png_bytes,
+                    filename="screen.png",
+                    content_type="image/png",
+                )
+                summary = result.get("roman_urdu_summary", "No analysis returned.")
+                extracted = result.get("extracted_text", "")
+                content = summary + (("\n\nOCR:\n" + extracted) if extracted else "")
+                self.card_update.emit(
+                    "present", "VISION SCAN // " + str(result.get("model_used", "")), content
+                )
+            except Exception as exc:
+                detail = self._format_hub_error(exc)
+                self.card_update.emit("present", "SCREEN SCAN", "Scan unavailable: " + detail)
+                self.notice.emit(detail, "error")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def show_tasks(self) -> None:
+        self._restore_full_window()
+        if not self._require_online("Mission list"):
+            return
+
+        def worker() -> None:
+            try:
+                data = self._hub_request("/api/missions?status=active")
+                missions = data.get("missions", [])
+                lines = ["ACTIVE MISSIONS"]
+                if missions:
+                    for mission in missions:
+                        due = mission.get("due_hint", "")
+                        suffix = f" ({due})" if due else ""
+                        lines.append(
+                            f"• [{str(mission.get('priority', 'medium')).upper()}] "
+                            f"{mission.get('title', '')}{suffix}"
+                        )
+                else:
+                    lines.append("• No active missions")
+                self.card_update.emit("present", "TACTICAL MISSIONS", "\n".join(lines))
+            except Exception as exc:
+                detail = self._format_hub_error(exc)
+                self.card_update.emit("present", "TACTICAL MISSIONS", "Tasks unavailable: " + detail)
+                self.notice.emit(detail, "error")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_purge_clicked(self):
+        self.purge_data()
+
+    def purge_data(self) -> None:
+        self._restore_full_window()
+        if not self._require_online("Privacy purge"):
+            return
+        self._begin_confirmation(
+            "privacy_purge",
+            "HIGH-IMPACT COMMAND // PRIVACY PURGE\n\n"
+            "Permanently delete ALL episodic memories, missions and learned corrections?\n"
+            "This cannot be undone. Approve or Deny.",
+            "purge",
+        )
+
+    def correct_term(self) -> None:
+        self._restore_full_window()
+        if not self._require_online("Personal lexicon correction"):
+            return
+        self.correction_dialog.open_near(self.pos())
+
+    def _submit_correction(self, wrong: str, correct: str) -> None:
+        if not self.online:
+            self.show_toast("HUB OFFLINE — correction not sent", "warn", 2600)
+            return
+
+        def worker() -> None:
+            try:
+                self._hub_request(
+                    "/api/learn/correction",
+                    "POST",
+                    {"wrong": wrong, "correct": correct},
+                )
+                self.card_update.emit(
+                    "present",
+                    "PERSONAL LEXICON",
+                    f"Learned correction:\n{wrong} -> {correct}",
+                )
+                self.notice.emit("Correction learned", "ok")
+            except Exception as exc:
+                detail = self._format_hub_error(exc)
+                self.card_update.emit("present", "PERSONAL LEXICON", "Correction failed: " + detail)
+                self.notice.emit(detail, "error")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # -- audio capture toggles ------------------------------------------------
+    def _set_capture_buttons(self, loopback: Optional[bool] = None) -> None:
+        if loopback is None:
+            self.btn_sys.setText("SYS")
+            self.btn_mic.setText("MIC")
+        else:
+            self.btn_sys.setText("STOP" if loopback else "SYS")
+            self.btn_mic.setText("STOP" if not loopback else "MIC")
+
+    def toggle_capture(self, loopback: bool):
+        self._restore_full_window()
+        if not self.capture.active:
+            if not self.online:
+                self.show_toast("HUB OFFLINE — cannot stream audio", "warn", 2600)
+                self._present_card(
+                    "LINK OFFLINE",
+                    f"Neural Hub offline.\nReconnecting to {HUB_WS_URL}...",
+                )
+                return
+            if self.capture.start(loopback=loopback):
+                self._set_capture_buttons(loopback)
+                src = "SYSTEM AUDIO" if loopback else "LIVE MICROPHONE"
+                self._present_card(
+                    f"ACTIVE CAPTURE // {src}",
+                    f"Streaming 16kHz PCM from {src}...\nPress STOP to decode.",
+                )
+                self.on_state("listening")
+                self._sync_clock_state()
+            return
+
+        self.capture.stop()
+        self._set_capture_buttons(None)
+        self._present_card("NEURAL PROCESSING", "Neural Hub decoding Roman Urdu...")
+        self.on_state("thinking")
+        self._sync_clock_state()
+
+    # -- hub signal handlers ---------------------------------------------------
+    def on_link(self, ok: bool, label: str):
+        self.online = bool(ok)
+        self._link_label = str(label or "")
+        if ok:
+            self._set_status_badge("● ONLINE", "#22c55e")
+            if not self._was_online:
+                self.show_toast("NEURAL LINK ONLINE", "ok", 1800)
+            self._was_online = True
+            self._offline_toast_shown = False
+            self._auth_toast_shown = False
+        else:
+            upper = self._link_label.upper()
+            if "AUTH" in upper:
+                self._set_status_badge("● AUTH ERROR", "#fb7185")
+                if not self._auth_toast_shown:
+                    self._auth_toast_shown = True
+                    self.show_toast("AUTH REQUIRED — check NOVA_ACCESS_TOKEN", "error", 4200)
+            else:
+                self._set_status_badge("● OFFLINE", "#f59e0b")
+                if not self._offline_toast_shown:
+                    self._offline_toast_shown = True
+                    self.show_toast("HUB OFFLINE — reconnecting in background", "warn", 2600)
+            if self._was_online or self.capture.active:
+                self._was_online = False
+            if self.capture.active:
+                self.capture.stop()
+            self._set_capture_buttons(None)
+        self.setToolTip(f"N.O.V.A. OS — {label} ({_hub_http_base()})")
+        self._refresh_footer()
+        self._sync_clock_state()
+        self.orb.update()
+
+    def _refresh_footer(self):
+        if self.online:
+            link = "online"
+        elif "AUTH" in self._link_label.upper():
+            link = "auth required"
+        else:
+            link = "offline"
+        self.footer_lbl.setText(f"STATE: {self.state} // LINK: {link}")
+
+    def on_state(self, new_state: str):
+        state = str(new_state or "idle").strip().lower() or "idle"
+        self.state = state
+        self._refresh_footer()
+        if new_state != "idle":
+            self._restore_full_window()
+        if state in ("happy", "alert", "excited"):
+            QTimer.singleShot(4500, self._reset_idle_state)
+        self._sync_clock_state()
+        self.orb.update()
+
+    def _reset_idle_state(self):
+        if self.state in ("happy", "alert", "excited"):
+            self.state = "idle"
+            self._refresh_footer()
+            self._sync_clock_state()
+            self.orb.update()
+
+    def on_telemetry(self, data: dict):
+        if not isinstance(data, dict):
+            return
+        ms = data.get("latency_ms", 0)
+        hits = data.get("memory_hits", 0)
+        cmd = data.get("spoke_command", "none")
+        self.on_state(data.get("robot_state", "happy"))
+        pending = str(data.get("pending_command", "") or "").strip().lower()
+        if data.get("command_confirmation_required") and pending and pending != "none":
+            # Never hide an approval card that is already awaiting the operator.
+            if self.card.current_command != pending or self._approval_context != "hub":
+                self.on_confirmation_request(pending)
+            return
+        hdr = f"DECODED // {ms}ms // MEM:{hits}"
+        if cmd and cmd != "none":
+            hdr += f" // EXEC:{str(cmd).upper()}"
+        self._present_card(hdr, str(data.get("formatted_display", "")))
+
+    def on_fault(self, err: str):
+        message = str(err or "Unknown fault")
+        self.state = "alert"
+        self._restore_full_window()
+        self._set_capture_buttons(None)
+        self._refresh_footer()
+        self._present_card("SYSTEM FAULT", message)
+        self.show_toast(message, "error", 3000)
+        self._sync_clock_state()
+        self.orb.update()
+
+    # -- global hotkey (opt-in) ------------------------------------------------
+    def _register_global_hotkey(self):
+        # Opt-in global hotkey (Ctrl+Alt+N) via NOVA_ENABLE_GLOBAL_HOTKEY=1.
+        if os.environ.get("NOVA_ENABLE_GLOBAL_HOTKEY", "").strip() != "1":
+            return
+        if sys.platform != "win32":
+            return
+        try:
+            user32 = ctypes.windll.user32
+            if not user32.RegisterHotKey(int(self.winId()), HOTKEY_ID, MOD_ALT | MOD_CONTROL, VK_N):
+                return
+            self._global_hotkey_id = HOTKEY_ID
+            self._install_hotkey_hook()
+        except Exception:
+            self._global_hotkey_id = None
+            return
+
+    def _install_hotkey_hook(self):
+        from ctypes import CFUNCTYPE, c_int, c_uint, c_long
+
+        HookProcType = CFUNCTYPE(c_int, c_int, c_uint, c_long)
+
+        def hook(nCode, wParam, lParam):
+            if wParam == WM_HOTKEY:
+                # Ctrl+Alt+N pressed: restore the full window.
+                QTimer.singleShot(0, self._restore_full_window)
+            return 0
+
+        hook_cb = HookProcType(hook)
+        if not ctypes.windll.user32.SetWindowsHookExW(int(self.winId()), hook_cb, WH_GETMESSAGE, 0):
+            return
+        self._hotkey_hook_installed = True
+        self._hotkey_hook_cb = hook_cb
+        _HOTKEY_HOOK_CALLBACKS.add(hook_cb)
+
+    def _unregister_global_hotkey(self):
+        if self._global_hotkey_id is not None and sys.platform == "win32":
+            try:
+                ctypes.windll.user32.UnregisterHotKey(int(self.winId()), self._global_hotkey_id)
+            except Exception:
+                pass
+            self._global_hotkey_id = None
+        if self._hotkey_hook_installed and sys.platform == "win32":
+            try:
+                ctypes.windll.user32.UnhookWindowsHookEx(self._hotkey_hook_cb)
+            except Exception:
+                pass
+            self._hotkey_hook_installed = False
+            if self._hotkey_hook_cb is not None:
+                _HOTKEY_HOOK_CALLBACKS.discard(self._hotkey_hook_cb)
+                self._hotkey_hook_cb = None
+
+    # -- screen-edge peek / sleep-wake ----------------------------------------
     def _restore_full_window(self) -> None:
-        if self._peek_active:
-            self._peek_base_position = self._clamp_to_available_geometry(self._peek_base_position)
-            self.move(self._peek_base_position)
-            self._peek_active = False
-        self.setWindowOpacity(1.0)
-        self._idle_started = time.monotonic()
-        self._last_mouse_pos = QCursor.pos()
+        self._wake_controls()
+        if not self._platform_is_offscreen() and self.isVisible():
+            self._ensure_on_screen()
 
     def enterEvent(self, event):
         del event
@@ -687,348 +2437,169 @@ class NovaOrbitalCompanion(QWidget):
         if not self.capture.active and self.state == "idle":
             self._idle_started = time.monotonic()
 
-    def scan_screen(self) -> None:
-        self._restore_full_window()
-        self.card.present("Capturing screen metadata for privacy-safe analysis...", self.pos(), "SCREEN SCAN")
-
-        def worker() -> None:
-            try:
-                screen = pyautogui.screenshot()
-                size = f"{screen.width}x{screen.height}"
-                result = self._hub_request("/api/copilot/assist", "POST", {
-                    "instruction": "Analyze this Windows screen snapshot for visible errors, code issues, and the next practical action.",
-                    "context": "Screen snapshot metadata: " + size,
-                    "requires_approval": False,
-                })
-                self.card.present(str(result.get("answer", "No analysis returned.")), self.pos(), "CO-PILOT SCAN // " + size)
-            except Exception as exc:
-                self.card.present("Scan unavailable: " + str(exc), self.pos(), "SCREEN SCAN")
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def show_tasks(self) -> None:
-        self._restore_full_window()
-
-        def worker() -> None:
-            try:
-                tasks = self._hub_request("/api/tasks")
-                actions = self._hub_request("/api/actions")
-                lines = ["TASKS"]
-                for task in tasks.get("tasks", []):
-                    lines.append(f"• [{task.get('priority', 'P2_ACTION')}] {task.get('title', '')}")
-                if not tasks.get("tasks"):
-                    lines.append("• No tasks")
-                lines.append("")
-                lines.append("PENDING APPROVALS")
-                pending = [item for item in actions.get("actions", []) if item.get("status") == "pending"]
-                if pending:
-                    for item in pending:
-                        action = item.get("action", {})
-                        lines.append("• " + str(action.get("description", action.get("type", "High-impact action"))))
-                    self.card.show_actions("\n".join(lines), pending[0].get("id"))
-                else:
-                    lines.append("• None")
-                    self.card.show_actions("\n".join(lines), None)
-                self.card.show()
-            except Exception as exc:
-                self.card.present("Tasks unavailable: " + str(exc), self.pos(), "AGENT TASKS")
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def approve_current_action(self) -> None:
-        action_id = self.card.current_action_id
-        if not action_id:
+    # -- animation / timers ----------------------------------------------------
+    def _sync_clock_state(self) -> None:
+        if not hasattr(self, "clock"):
             return
-
-        def worker() -> None:
-            try:
-                self._hub_request("/api/actions/approve", "POST", {"action_id": action_id})
-                self.card.present("Action approved.", self.pos(), "APPROVAL COMPLETE")
-            except Exception as exc:
-                self.card.present("Approval failed: " + str(exc), self.pos(), "APPROVAL")
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def reject_current_action(self) -> None:
-        action_id = self.card.current_action_id
-        if not action_id:
+        if not self.isVisible():
+            # Hidden windows stop animating entirely.
+            self.clock.stop()
             return
-
-        def worker() -> None:
-            try:
-                self._hub_request("/api/actions/reject", "POST", {"action_id": action_id})
-                self.card.present("Action cancelled.", self.pos(), "APPROVAL CANCELLED")
-            except Exception as exc:
-                self.card.present("Cancellation failed: " + str(exc), self.pos(), "APPROVAL")
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def purge_data(self) -> None:
-        self._restore_full_window()
-
-        def worker() -> None:
-            try:
-                self._hub_request("/api/compliance/purge", "POST", {})
-                self.card.present("Memory, tasks, alerts, and actions purged.", self.pos(), "PRIVACY PURGE")
-            except Exception as exc:
-                self.card.present("Purge failed: " + str(exc), self.pos(), "PRIVACY PURGE")
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def correct_term(self) -> None:
-        self._restore_full_window()
-        wrong, wrong_ok = QInputDialog.getText(self, "N.O.V.A. Correction", "Incorrect term or name:")
-        if not wrong_ok or not wrong.strip():
-            return
-        correct, correct_ok = QInputDialog.getText(self, "N.O.V.A. Correction", "Preferred term or name:")
-        if not correct_ok or not correct.strip():
-            return
-
-        def worker() -> None:
-            try:
-                self._hub_request("/api/learn/correction", "POST", {
-                    "wrong": wrong.strip(),
-                    "correct": correct.strip(),
-                })
-                self.card.present(
-                    f"Learned correction:\n{wrong.strip()} -> {correct.strip()}",
-                    self.pos(),
-                    "PERSONAL LEXICON",
-                )
-            except Exception as exc:
-                self.card.present("Correction failed: " + str(exc), self.pos(), "PERSONAL LEXICON")
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def toggle_menu(self):
-        self.menu_open = not self.menu_open
-        for b, _, _ in self.nodes:
-            b.setVisible(self.menu_open)
-
-    def toggle_capture(self, loopback: bool):
-        self._restore_full_window()
-        if not self.capture.active:
-            if not self.online:
-                self.card.present(
-                    f"Neural Hub offline.\nReconnecting to {HUB_WS_URL}...",
-                    self.pos(),
-                    "LINK OFFLINE",
-                )
-                return
-            if self.capture.start(loopback=loopback):
-                self.btn_sys.setText("STOP" if loopback else "SYS")
-                self.btn_mic.setText("STOP" if not loopback else "MIC")
-                src = "SYSTEM AUDIO" if loopback else "LIVE MICROPHONE"
-                self.card.present(
-                    f"Streaming 16kHz PCM from {src}...\nPress STOP to decode.",
-                    self.pos(),
-                    f"ACTIVE CAPTURE // {src}",
-                )
+        busy = (
+            self.state != "idle"
+            or self.capture.active
+            or self.patrol_mode
+            or self.drag_offset is not None
+            or self._peek_active
+        )
+        if busy:
+            interval = 16
+        elif not self.online:
+            interval = 85
         else:
-            self.btn_sys.setText("SYS")
-            self.btn_mic.setText("MIC")
-            self.card.present("Neural Hub decoding Roman Urdu...", self.pos(), "NEURAL PROCESSING")
-            self.capture.stop()
-
-    def on_link(self, ok: bool, label: str):
-        self.online = ok
-        self.setToolTip(f"N.O.V.A. OS — {label}")
-        if not ok and self.capture.active:
-            self.capture.active = False
-            self.btn_sys.setText("SYS")
-            self.btn_mic.setText("MIC")
-
-    def on_state(self, new_state: str):
-        self.state = new_state
-        if new_state != "idle":
-            self._restore_full_window()
-        if new_state in ("happy", "alert"):
-            QTimer.singleShot(4500, lambda: setattr(self, "state", "idle"))
-
-    def on_telemetry(self, data: dict):
-        ms = data.get("latency_ms", 0)
-        hits = data.get("memory_hits", 0)
-        cmd = data.get("spoke_command", "none")
-        self.on_state(data.get("robot_state", "happy"))
-        hdr = f"DECODED // {ms}ms // MEM:{hits}"
-        if cmd != "none":
-            hdr += f" // EXEC:{cmd.upper()}"
-        self.card.present(data.get("formatted_display", ""), self.pos(), hdr)
-
-    def on_fault(self, err: str):
-        self.state = "alert"
-        self.btn_sys.setText("SYS")
-        self.btn_mic.setText("MIC")
-        self.card.present(err, self.pos(), "SYSTEM FAULT")
+            interval = 50
+        self._clock_interval_ms = interval
+        if not self.clock.isActive():
+            self.clock.start(interval)
+        elif self.clock.interval() != interval:
+            self.clock.setInterval(interval)
 
     def _tick(self):
-        self.phase += 0.05
-        self.ring_angle = (self.ring_angle + (2.5 if self.state == "thinking" else 0.7)) % 360.0
+        now = time.monotonic()
+        dt = max(0.001, min(0.12, now - self._last_tick))
+        self._last_tick = now
+        state = self.state if self.online else "offline"
+        speed_map = {
+            "idle": 1.8,
+            "listening": 3.2,
+            "thinking": 4.4,
+            "speaking": 3.6,
+            "happy": 2.8,
+            "calm": 2.0,
+            "alert": 4.2,
+            "error": 4.2,
+            "offline": 0.9,
+        }
+        self.phase += dt * speed_map.get(state, 2.0)
+        ring_speed = {
+            "idle": 26.0,
+            "listening": 74.0,
+            "thinking": 165.0,
+            "speaking": 110.0,
+            "happy": 55.0,
+            "calm": 30.0,
+            "alert": 140.0,
+            "error": 140.0,
+            "offline": 7.0,
+        }.get(state, 26.0)
+        self.ring_angle = (self.ring_angle + dt * ring_speed) % 360.0
 
         current_mouse = QCursor.pos()
         if current_mouse != self._last_mouse_pos:
             self._last_mouse_pos = current_mouse
-            if self._peek_active or self.windowOpacity() < 1.0:
-                self._restore_full_window()
-            else:
-                self._idle_started = time.monotonic()
+            # Wake when pointer hovers over the robot companion / HUD bounds.
+            if self._sleeping and self.frameGeometry().contains(current_mouse):
+                self._wake_controls()
+            elif not self._sleeping and self.frameGeometry().contains(current_mouse):
+                self._idle_started = now
 
         idle_conditions = (
             self.state == "idle"
-            and not self.menu_open
+            and not self.patrol_mode
             and not self.capture.active
             and self.drag_offset is None
+            and not self.card.isVisible()
+            and not self.correction_dialog.isVisible()
+            and not self.toast_lbl.isVisible()
+            and not self.frameGeometry().contains(current_mouse)
         )
-        if idle_conditions and time.monotonic() - self._idle_started >= 5.0:
-            screen = QApplication.primaryScreen()
+        if idle_conditions and now - self._idle_started >= PEEK_IDLE_SECONDS:
+            if not self._sleeping:
+                self._enter_sleep_mode()
+        elif not idle_conditions and (self._sleeping or self._peek_active):
+            self._wake_controls()
+
+        # Autonomous screen-border patrol physics when enabled
+        if self.patrol_mode and self.drag_offset is None:
+            screen = self._screen_for_window() or QApplication.primaryScreen()
             if screen is not None:
                 geo = screen.availableGeometry()
-                base = self._peek_base_position if not self._peek_active else self.pos()
-                left_distance = abs(base.x() - geo.left())
-                right_distance = abs((base.x() + self.width()) - geo.right())
-                if left_distance <= right_distance:
-                    target_x = geo.left() - int(self.width() * 0.50)
-                else:
-                    target_x = geo.right() - int(self.width() * 0.50)
-                target_y = min(max(self.y(), geo.top()), geo.bottom() - self.height())
-                target = QPoint(target_x, target_y)
-                self._peek_target_position = target
-                dx = max(-16, min(16, target.x() - self.x()))
-                dy = max(-16, min(16, target.y() - self.y()))
-                if dx or dy:
-                    self.move(self.x() + dx, self.y() + dy)
-                self._peek_active = True
-                # Idle opacity ~0.62 (clearly visible but faded).
-                self.setWindowOpacity(0.62)
-        elif not idle_conditions:
-            self._restore_full_window()
+                step = dt * 60.0
+                nx = self.x() + int(round(self.patrol_vx * step))
+                ny = self.y() + int(round(self.patrol_vy * step))
+                if nx <= geo.left() + 10 or nx >= geo.right() - self.width() - 10:
+                    self.patrol_vx *= -1
+                    nx = max(geo.left() + 10, min(nx, geo.right() - self.width() - 10))
+                if ny <= geo.top() + 10 or ny >= geo.bottom() - self.height() - 10:
+                    self.patrol_vy *= -1
+                    ny = max(geo.top() + 10, min(ny, geo.bottom() - self.height() - 10))
+                self.move(nx, ny)
 
-        # Autonomous screen-border patrol physics when enabled and menu closed
-        if self.patrol_mode and not self.menu_open and self.drag_offset is None:
-            geo = QApplication.primaryScreen().availableGeometry()
-            nx = self.x() + int(round(self.patrol_vx))
-            ny = self.y() + int(round(self.patrol_vy))
-            if nx <= 10 or nx >= geo.width() - self.width() - 10:
-                self.patrol_vx *= -1
-            if ny <= 10 or ny >= geo.height() - self.height() - 10:
-                self.patrol_vy *= -1
-            self.move(nx, ny)
+        self.orb.update()
 
-        self.update()
-
+    # -- mouse drag (panel + orb; buttons keep their own clicks) ---------------
     def mousePressEvent(self, event):
         self._restore_full_window()
         if event.button() == Qt.MouseButton.LeftButton:
             self.drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             self._press_pt = event.globalPosition().toPoint()
+            self._sync_clock_state()
 
     def mouseMoveEvent(self, event):
-        if self._peek_active or self.windowOpacity() < 1.0:
-            # Hovering the peeking part snaps the full robot back into view.
+        if self._peek_active or self._sleeping or self.windowOpacity() < 1.0:
             self._restore_full_window()
         if self.drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            self.move(event.globalPosition().toPoint() - self.drag_offset)
+            target = self._clamp_to_available_geometry(event.globalPosition().toPoint() - self.drag_offset)
+            self._move_clamped(target)
 
     def mouseReleaseEvent(self, event):
         if self.drag_offset is not None:
-            if (event.globalPosition().toPoint() - self._press_pt).manhattanLength() < 6:
-                self.toggle_menu()
+            moved = (event.globalPosition().toPoint() - self._press_pt).manhattanLength()
             self.drag_offset = None
+            if moved < 6:
+                self._restore_full_window()
+            else:
+                self._snap_to_nearest_edge()
+                self.show_toast("Position snapped and saved", "info", 1200)
+            self._sync_clock_state()
 
     def closeEvent(self, event):
-        del event
+        self.clock.stop()
+        self._toast_timer.stop()
         self.capture.stop()
         self.link.shutdown()
         self._unregister_global_hotkey()
+        self.card.close()
+        self.correction_dialog.close()
         super().closeEvent(event)
-
-    def paintEvent(self, event):
-        del event
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        bob = math.sin(self.phase) * 4.5
-        cx, cy = 172.0, 102.0 + bob
-
-        # 1. Rotating Holographic Telemetry Ring + Live Audio Spectrum Arc
-        ring_color = QColor("#22d3ee") if self.online else QColor("#64748b")
-        if self.state == "thinking":
-            ring_color = QColor("#a855f7")
-        elif self.state == "alert":
-            ring_color = QColor("#f43f5e")
-
-        p.save()
-        p.translate(cx, cy + 16)
-        p.rotate(self.ring_angle)
-        pen_hud = QPen(
-            QColor(ring_color.red(), ring_color.green(), ring_color.blue(), 115),
-            1.5,
-            Qt.PenStyle.DashLine,
-        )
-        p.setPen(pen_hud)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QRectF(-76, -76, 152, 152))
-
-        if self.capture.active:
-            amp = max(0.15, self.capture.audio_level)
-            span_deg = int(60 + amp * 260)
-            p.setPen(QPen(QColor("#22d3ee"), 3.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawArc(QRectF(-82, -82, 164, 164), 0, span_deg * 16)
-        p.restore()
-
-        # 2. Pre-rendered Robot Head & Body
-        p.drawPixmap(int(cx - 70), int(cy - 82), self.head_pm)
-        body_y = cy + 48 - bob * 0.35
-        p.drawPixmap(int(cx - 45), int(body_y - 8), self.body_pm)
-
-        # Chest Neural Link Core LED
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#22c55e") if self.online else QColor("#f59e0b"))
-        p.drawEllipse(QRectF(cx - 4, body_y + 18, 8, 8))
-
-        # 3. Visor LED Eyes
-        pulse = (math.sin(self.phase * 3.2) * 2.2) if self.state in ("listening", "thinking") else 0.0
-        p.setBrush(ring_color)
-        r = 12.0 + pulse
-        p.drawEllipse(QRectF(cx - 20 - r, cy - 2 - r, r * 2, r * 2))
-
-        if self.state == "happy" or (
-            self.state == "idle" and self.online and math.sin(self.phase * 0.5) > 0.88
-        ):
-            p.setPen(QPen(ring_color, 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            p.drawArc(QRectF(cx + 8, cy - 9, 24, 20), 20 * 16, 140 * 16)
-        else:
-            p.drawEllipse(QRectF(cx + 20 - r, cy - 2 - r, r * 2, r * 2))
-
-        # 4. Floating Paddles
-        wave = math.sin(self.phase * 1.4) * 5.0
-        pad_grad = QLinearGradient(-9, -22, 9, 22)
-        pad_grad.setColorAt(0.0, QColor("#ffffff"))
-        pad_grad.setColorAt(1.0, QColor("#cbd5e1"))
-        p.setPen(QPen(QColor("#cbd5e1"), 1))
-        p.setBrush(QBrush(pad_grad))
-
-        p.save()
-        p.translate(cx - 52, body_y + 10 + wave)
-        p.rotate(-22)
-        p.drawRoundedRect(QRectF(-9, -22, 18, 44), 9, 9)
-        p.restore()
-
-        p.save()
-        p.translate(cx + 52, body_y + 10 - wave)
-        p.rotate(22)
-        p.drawRoundedRect(QRectF(-9, -22, 18, 44), 9, 9)
-        p.restore()
 
 
 if __name__ == "__main__":
     if not acquire_hud_instance_lock():
         raise SystemExit(0)
+    if os.environ.get("QT_QPA_PLATFORM", "").strip().lower() != "offscreen":
+        try:
+            QApplication.setHighDpiScaleFactorRoundingPolicy(
+                Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+            )
+        except Exception:
+            pass
     app = QApplication(sys.argv)
     app.setApplicationName("N.O.V.A. Agent OS")
     hud = NovaOrbitalCompanion()
     hud.show()
     hud.raise_()
     hud.activateWindow()
-    raise SystemExit(app.exec())
+    exit_code = 0
+    try:
+        exit_code = app.exec()
+    finally:
+        try:
+            hud.link.shutdown()
+            hud.card.close()
+            hud.correction_dialog.close()
+        except Exception:
+            pass
+        release_hud_instance_lock()
+    raise SystemExit(exit_code)
+

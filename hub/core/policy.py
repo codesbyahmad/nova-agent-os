@@ -3,8 +3,12 @@ N.O.V.A. Agent OS v5.0 — Policy Guardrails Module
 Provides:
   1. Optional NOVA_ACCESS_TOKEN verification for REST & WebSocket routes (constant-time).
   2. Explicit device_command allowlist with high-impact confirmation gating.
-  3. Latency/cost-tier Gemini model routing & validation.
+  3. Latency/cost-tier model routing & validation (delegated to core.providers.router;
+     DeepSeek is the default when configured, Gemini otherwise).
   4. Roman Urdu Latin-script validator & sanitizer (strips Arabic/Urdu & Devanagari).
+
+NOTE: This module must stay free of heavy/AI SDK imports because the HUD and
+Windows spoke import ``core.command_executor`` -> ``core.policy``.
 """
 
 import hmac
@@ -13,22 +17,52 @@ import re
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from fastapi import HTTPException
+from .providers.router import (
+    DEEPSEEK_DEFAULT_MODEL,
+    GEMINI_DEFAULT_MODEL,
+    GEMINI_TIER_MODELS,
+    TIER_NAMES,
+    ProviderRouter,
+    deepseek_env_configured,
+    deepseek_tier_models,
+    gemini_tier_models,
+    preferred_provider_name,
+)
 
 
 # ─── Model Latency / Cost Tiers ───────────────────────────────────────────────
 
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# Built-in Gemini fallback default (kept stable for backward compatibility).
+DEFAULT_MODEL = GEMINI_DEFAULT_MODEL
 
-MODEL_TIERS: dict[str, str] = {
-    "fast": "gemini-3.5-flash-lite",
-    "balanced": "gemini-4-hydrogen",
-    "tactical": "gemini-4-neon",
-    "max": "gemini-4-carbon",
-}
+# Static Gemini tier table (kept for backward compatibility). Use resolve_model()
+# / get_tier_routes() for the live provider-aware mapping.
+MODEL_TIERS: dict[str, str] = dict(GEMINI_TIER_MODELS)
 
 MODEL_TO_TIER: dict[str, str] = {model_id: tier for tier, model_id in MODEL_TIERS.items()}
 ALLOWED_MODEL_IDS: frozenset[str] = frozenset(MODEL_TIERS.values())
+
+
+def _routing_router() -> ProviderRouter:
+    """Env-only router used for model/tier resolution without building SDK clients."""
+    return ProviderRouter({}, preferred_provider=preferred_provider_name())
+
+
+def allowed_model_ids() -> set[str]:
+    return _routing_router().allowed_model_ids()
+
+
+def get_tier_routes() -> dict[str, dict[str, str]]:
+    """Mapping of tier -> {provider: model} for currently selectable providers."""
+    deepseek_ok = deepseek_env_configured()
+    gemini_models = gemini_tier_models()
+    deepseek_models = deepseek_tier_models()
+    routes: dict[str, dict[str, str]] = {}
+    for tier in TIER_NAMES:
+        routes[tier] = {"gemini": gemini_models[tier]}
+        if deepseek_ok:
+            routes[tier]["deepseek"] = deepseek_models[tier]
+    return routes
 
 
 def resolve_model(
@@ -36,30 +70,18 @@ def resolve_model(
     tier: Optional[str] = None,
     default_model: Optional[str] = None,
 ) -> str:
-    """Resolves a model ID or tier alias ('fast', 'balanced', 'tactical', 'max') against the allowlist."""
-    candidate = (requested or "").strip()
-    if not candidate and tier:
-        tier_key = tier.strip().lower()
-        if tier_key not in MODEL_TIERS:
-            raise ValueError(f"Unknown model tier '{tier}'. Allowed tiers: {sorted(MODEL_TIERS.keys())}")
-        candidate = MODEL_TIERS[tier_key]
+    """Resolves a model ID or tier alias ('fast', 'balanced', 'tactical', 'max').
 
-    if candidate:
-        lower_cand = candidate.lower()
-        if lower_cand in MODEL_TIERS:
-            return MODEL_TIERS[lower_cand]
-        if candidate in ALLOWED_MODEL_IDS:
-            return candidate
-        raise ValueError(f"Unsupported or disallowed model '{candidate}'. Allowed: {sorted(ALLOWED_MODEL_IDS)}")
-
-    fallback = (default_model or os.environ.get("GEMINI_MODEL", DEFAULT_MODEL)).strip() or DEFAULT_MODEL
-    if fallback not in ALLOWED_MODEL_IDS:
-        return DEFAULT_MODEL
-    return fallback
+    Tier aliases resolve against the default provider (DeepSeek when configured,
+    Gemini otherwise). Explicit provider models remain selectable when configured.
+    """
+    return _routing_router().resolve_model(
+        requested=requested, tier=tier, default_model=default_model
+    )
 
 
 def get_model_tier(model_id: str) -> str:
-    return MODEL_TO_TIER.get(model_id, "custom")
+    return _routing_router().get_model_tier(model_id)
 
 
 # ─── Access Token Verification (REST & WebSocket) ─────────────────────────────
@@ -104,6 +126,9 @@ def require_rest_token(
     expected_token: Optional[str] = None,
 ) -> None:
     if not verify_access_token(authorization=authorization, query_token=query_token, expected_token=expected_token):
+        # Imported lazily so non-FastAPI processes (HUD/spoke) can import policy.
+        from fastapi import HTTPException
+
         raise HTTPException(status_code=401, detail="Unauthorized Spoke")
 
 
@@ -243,13 +268,22 @@ def sanitize_roman_urdu_list(items: list[str]) -> tuple[list[str], bool]:
 # ─── Policy Status Summary (Safe for /health & /api/policy/status) ────────────
 
 def get_policy_status(active_model: Optional[str] = None) -> dict[str, Any]:
-    resolved_model = resolve_model(default_model=active_model)
+    router = _routing_router()
+    resolved_model = router.resolve_model(default_model=active_model)
+    route = router.route_for_model(resolved_model)
     return {
         "auth_enabled": is_auth_enabled(),
         "active_model": resolved_model,
-        "active_tier": get_model_tier(resolved_model),
+        "active_tier": router.get_model_tier(resolved_model),
+        "active_provider": route.provider if route else router.default_provider_name(),
+        "default_provider": router.default_provider_name(),
+        "preferred_provider": router.preferred_provider,
+        "deepseek_default": router.preferred_provider != "gemini" and deepseek_env_configured(),
         "default_model": DEFAULT_MODEL,
+        "default_deepseek_model": DEEPSEEK_DEFAULT_MODEL,
         "model_tiers": dict(MODEL_TIERS),
+        "tier_routes": get_tier_routes(),
+        "allowed_models": sorted(router.allowed_model_ids()),
         "allowed_commands": sorted(ALLOWED_DEVICE_COMMANDS),
         "high_impact_commands": sorted(HIGH_IMPACT_COMMANDS),
         "latin_script_enforcement": "strict_roman_urdu",

@@ -7,6 +7,8 @@
   const qs = (sel) => document.querySelector(sel);
   const qsa = (sel) => Array.from(document.querySelectorAll(sel));
 
+  const TOKEN_STORAGE_KEY = "nova_access_token";
+
   const state = {
     activeView: "acoustic",
     coreState: "idle",
@@ -24,6 +26,8 @@
     pendingConfirmCmd: null,
     chatHistory: [],
     wsTelemetry: null,
+    wsReconnectTimer: null,
+    wsReconnectAttempts: 0,
     wsAudio: null,
     audioCtx: null,
     mediaStream: null,
@@ -31,7 +35,55 @@
     analyser: null,
     fftData: null,
     pcmChunks: [],
+    authToken: "",
+    authRequired: false,
+    authModalOpen: false,
+    modelsCatalog: [],
+    policy: null,
+    lastAlertId: null,
+    purgeArmed: false,
   };
+
+  // ── Access Token Plumbing (query/hash → localStorage → Bearer + WS token) ─
+  function readInitialToken() {
+    let token = "";
+    try {
+      const hashParams = new URLSearchParams(location.hash.replace(/^#/, ""));
+      const queryParams = new URLSearchParams(location.search);
+      token = (hashParams.get("token") || queryParams.get("token") || "").trim();
+      const hadToken = hashParams.has("token") || queryParams.has("token");
+      if (token) {
+        try { localStorage.setItem(TOKEN_STORAGE_KEY, token); } catch {}
+      }
+      if (hadToken) {
+        // Never leave the token visible in the address bar or browser history.
+        hashParams.delete("token");
+        queryParams.delete("token");
+        const cleanHash = hashParams.toString();
+        const cleanQuery = queryParams.toString();
+        const cleanUrl = location.pathname + (cleanQuery ? `?${cleanQuery}` : "") + (cleanHash ? `#${cleanHash}` : "");
+        try { history.replaceState(null, "", cleanUrl || "/"); } catch {}
+      }
+    } catch {}
+    if (!token) {
+      try { token = (localStorage.getItem(TOKEN_STORAGE_KEY) || "").trim(); } catch {}
+    }
+    return token;
+  }
+
+  function authHeaders(extra = {}) {
+    const headers = Object.assign({}, extra);
+    if (state.authToken) headers["Authorization"] = `Bearer ${state.authToken}`;
+    return headers;
+  }
+
+  function withTokenQuery(url) {
+    if (!state.authToken) return url;
+    const sep = url.includes("?") ? "&" : "?";
+    return `${url}${sep}token=${encodeURIComponent(state.authToken)}`;
+  }
+
+  state.authToken = readInitialToken();
 
   // ── Sci-Fi Procedural UI Sound Synthesizer (WebAudio) ─────────────────────
   let sfxCtx = null;
@@ -64,12 +116,136 @@
 
   // ── Toast & Event Bus Logger ──────────────────────────────────────────────
   let toastTimer = null;
-  function toast(msg, ms = 2600) {
+  function toast(msg, ms = 2600, kind = "info") {
     const el = $("hud-toast");
+    if (!el) return;
     el.textContent = msg;
+    const kindClass = kind === "error" ? "toast-error" : kind === "warn" ? "toast-warn" : kind === "ok" ? "toast-ok" : "";
+    el.className = `hud-toast${kindClass ? " " + kindClass : ""}`;
     el.classList.remove("hidden");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.classList.add("hidden"), ms);
+  }
+
+  // ── Authenticated API Helper + Auth Modal ────────────────────────────────
+  function setConnBadge(statusClass, text) {
+    const badge = $("conn-indicator");
+    const label = $("conn-text");
+    if (badge) badge.className = `conn-badge ${statusClass}`;
+    if (label) label.textContent = text;
+  }
+
+  function updateTokenButton() {
+    const btn = $("btn-token");
+    const label = $("token-btn-label");
+    if (!btn || !label) return;
+    btn.classList.remove("auth-required", "auth-set");
+    const authEnabled = !!(state.policy && state.policy.auth_enabled);
+    if (state.authRequired) {
+      btn.classList.add("auth-required");
+      label.textContent = "AUTH REQ";
+      btn.title = "Authentication required — click to enter NOVA_ACCESS_TOKEN";
+    } else if (state.authToken) {
+      btn.classList.add("auth-set");
+      label.textContent = "TOKEN SET";
+      btn.title = "Access token stored in this browser — click to update or clear";
+    } else {
+      label.textContent = authEnabled ? "AUTH ON" : "AUTH OPEN";
+      btn.title = "Set or clear NOVA_ACCESS_TOKEN for this browser";
+    }
+  }
+
+  function openAuthModal(message = "") {
+    const modal = $("auth-modal");
+    if (!modal) return;
+    state.authModalOpen = true;
+    modal.classList.remove("hidden");
+    const input = $("auth-token-input");
+    if (input) input.value = state.authToken || "";
+    const err = $("auth-error");
+    if (err) {
+      err.textContent = message || "";
+      err.classList.toggle("hidden", !message);
+    }
+    setTimeout(() => { if (input) input.focus(); }, 20);
+  }
+
+  function closeAuthModal() {
+    const modal = $("auth-modal");
+    if (modal) modal.classList.add("hidden");
+    state.authModalOpen = false;
+  }
+
+  function showAuthError(message) {
+    const err = $("auth-error");
+    if (!err) return;
+    err.textContent = message || "Authentication failed";
+    err.classList.remove("hidden");
+  }
+
+  function handleAuthRequired(message) {
+    state.authRequired = true;
+    setConnBadge("offline", "AUTH REQUIRED");
+    updateTokenButton();
+    if (!state.authModalOpen) {
+      openAuthModal(message || "This Hub requires a valid NOVA_ACCESS_TOKEN.");
+    }
+    logEvent("Hub rejected request — missing or invalid NOVA_ACCESS_TOKEN", "alert");
+  }
+
+  async function verifyAndStoreToken(candidate) {
+    const headers = {};
+    if (candidate) headers["Authorization"] = `Bearer ${candidate}`;
+    const res = await fetch("/api/policy/status", { headers });
+    if (res.status === 401 || res.status === 403) {
+      const err = new Error("Invalid token — Hub rejected it (401).");
+      err.authFailure = true;
+      throw err;
+    }
+    if (!res.ok) throw new Error(`Hub responded ${res.status}`);
+    const policy = await res.json();
+    state.authToken = candidate;
+    try {
+      if (candidate) localStorage.setItem(TOKEN_STORAGE_KEY, candidate);
+      else localStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch {}
+    state.authRequired = false;
+    state.policy = policy;
+    updateTokenButton();
+    return policy;
+  }
+
+  async function apiFetch(url, options = {}) {
+    const opts = Object.assign({}, options);
+    opts.headers = authHeaders(opts.headers || {});
+    let res;
+    try {
+      res = await fetch(url, opts);
+    } catch (netErr) {
+      throw new Error(`Hub unreachable: ${netErr.message}`);
+    }
+    if (res.status === 401 || res.status === 403) {
+      handleAuthRequired();
+      const err = new Error("AUTH REQUIRED — enter NOVA_ACCESS_TOKEN");
+      err.status = res.status;
+      err.authFailure = true;
+      throw err;
+    }
+    return res;
+  }
+
+  async function readErrorDetail(res) {
+    try {
+      const raw = await res.text();
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed.detail ? String(parsed.detail) : raw;
+      } catch {
+        return raw || `HTTP ${res.status}`;
+      }
+    } catch {
+      return `HTTP ${res.status}`;
+    }
   }
 
   function logEvent(msg, level = "info") {
@@ -156,9 +332,26 @@
       }, 40);
     }
     if (viewName === "mesh") loadTelemetrySnapshot();
+    if (viewName === "learning") {
+      loadLearning();
+      loadPolicyStatus();
+    }
   }
 
   qsa(".nav-btn").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
+
+  function toggleRail(force) {
+    const rail = qs(".right-rail");
+    if (!rail) return;
+    const open = typeof force === "boolean" ? force : !rail.classList.contains("open");
+    rail.classList.toggle("open", open);
+    const btn = $("btn-rail-toggle");
+    if (btn) btn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  const railToggleBtn = $("btn-rail-toggle");
+  if (railToggleBtn) railToggleBtn.addEventListener("click", () => { toggleRail(); sfx.click(); });
+  const railCloseBtn = $("btn-rail-close");
+  if (railCloseBtn) railCloseBtn.addEventListener("click", () => toggleRail(false));
 
   document.addEventListener("keydown", (e) => {
     const tag = (e.target && e.target.tagName) || "";
@@ -168,7 +361,10 @@
     else if (e.key === "3") switchView("memory");
     else if (e.key === "4") switchView("terminal");
     else if (e.key === "5") switchView("mesh");
+    else if (e.key === "6") switchView("learning");
     else if (e.key === "Escape") {
+      if (state.authModalOpen) { closeAuthModal(); return; }
+      toggleRail(false);
       $("hazard-strobe").classList.remove("active");
       hidePolicyConfirm();
     }
@@ -178,40 +374,105 @@
     }
   });
 
+  // ── Auth modal + top-bar token controls ───────────────────────────────────
+  const tokenBtn = $("btn-token");
+  if (tokenBtn) tokenBtn.addEventListener("click", () => {
+    sfx.click();
+    if (state.authModalOpen) closeAuthModal();
+    else openAuthModal(state.authRequired ? "Token missing or rejected — enter NOVA_ACCESS_TOKEN." : "");
+  });
+  const authCloseBtn = $("btn-auth-close");
+  if (authCloseBtn) authCloseBtn.addEventListener("click", closeAuthModal);
+  const authModalEl = $("auth-modal");
+  if (authModalEl) {
+    authModalEl.addEventListener("mousedown", (ev) => {
+      if (ev.target === authModalEl) closeAuthModal();
+    });
+  }
+  const authForm = $("auth-form");
+  if (authForm) {
+    authForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const input = $("auth-token-input");
+      const candidate = (input ? input.value : "").trim();
+      if (!candidate) {
+        showAuthError("Enter the NOVA_ACCESS_TOKEN value configured on the Hub.");
+        return;
+      }
+      try {
+        const policy = await verifyAndStoreToken(candidate);
+        closeAuthModal();
+        applyPolicy(policy);
+        toast("Command Deck unlocked with access token", 2600, "ok");
+        logEvent("Authenticated with NOVA_ACCESS_TOKEN", "ok");
+        connectTelemetryWS();
+        refreshDeckData();
+      } catch (err) {
+        showAuthError(err.message || "Authentication failed");
+        if (err.authFailure) state.authRequired = true;
+        updateTokenButton();
+      }
+    });
+  }
+  const authClearBtn = $("btn-auth-clear");
+  if (authClearBtn) {
+    authClearBtn.addEventListener("click", async () => {
+      try {
+        const policy = await verifyAndStoreToken("");
+        applyPolicy(policy);
+        toast("Stored access token cleared", 2200, "warn");
+        closeAuthModal();
+        connectTelemetryWS();
+      } catch (err) {
+        showAuthError("Cannot clear — this Hub still requires a token.");
+      }
+      const input = $("auth-token-input");
+      if (input) input.value = state.authToken || "";
+    });
+  }
+
+  updateTokenButton();
+
   // Top Bar Accessibility Toggles
   $("btn-large-text").addEventListener("click", (e) => {
     state.largeCaptions = !state.largeCaptions;
     document.body.classList.toggle("large-captions", state.largeCaptions);
     e.currentTarget.classList.toggle("active", state.largeCaptions);
+    e.currentTarget.setAttribute("aria-pressed", state.largeCaptions ? "true" : "false");
     toast(state.largeCaptions ? "Large Accessibility Captions ON" : "Standard Caption Size");
   });
 
   $("btn-strobe-toggle").addEventListener("click", (e) => {
     state.strobeEnabled = !state.strobeEnabled;
     e.currentTarget.classList.toggle("active", state.strobeEnabled);
+    e.currentTarget.setAttribute("aria-pressed", state.strobeEnabled ? "true" : "false");
     toast(state.strobeEnabled ? "Visual Hazard Strobe ARMED" : "Visual Hazard Strobe OFF");
   });
 
   $("btn-sfx-toggle").addEventListener("click", (e) => {
     state.sfxEnabled = !state.sfxEnabled;
     e.currentTarget.classList.toggle("active", state.sfxEnabled);
+    e.currentTarget.setAttribute("aria-pressed", state.sfxEnabled ? "true" : "false");
   });
 
   // Model Switcher
   $("model-selector").addEventListener("change", async (e) => {
     const model = e.target.value;
     try {
-      const res = await fetch("/api/config/model", {
+      const res = await apiFetch("/api/config/model", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ model }),
       });
-      if (!res.ok) throw new Error(await res.text());
-      toast(`Neural Core switched → ${model}`);
-      logEvent(`Model switched to ${model}`, "ok");
+      if (!res.ok) throw new Error(await readErrorDetail(res));
+      const data = await res.json();
+      toast(`Neural Core switched → ${data.model || model}`, 2600, "ok");
+      logEvent(`Model switched to ${data.model || model} (${String(data.tier || "").toUpperCase()})`, "ok");
       sfx.click();
+      loadPolicyStatus();
     } catch (err) {
-      toast(`Model switch failed: ${err.message}`);
+      toast(`Model switch failed: ${err.message}`, 4200, "error");
+      logEvent(`Model switch failed: ${err.message}`, "alert");
     }
   });
 
@@ -220,20 +481,341 @@
     $("hud-clock").textContent = new Date().toTimeString().slice(0, 8);
   }, 1000);
 
+  // ── Provider Catalog, Policy Status & Adaptive Learning ───────────────────
+  function renderModelSelector(activeModel, allowedModels) {
+    const select = $("model-selector");
+    if (!select) return;
+    const catalog = Array.isArray(state.modelsCatalog) ? state.modelsCatalog : [];
+    const allowed = Array.isArray(allowedModels) && allowedModels.length ? new Set(allowedModels) : null;
+    let entries = catalog.filter((m) => !allowed || allowed.has(m.id));
+    if (!entries.length && catalog.length) entries = catalog.slice();
+    if (!entries.length) return;
+    const current = activeModel || select.value;
+    select.innerHTML = "";
+    entries.forEach((m) => {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      const provider = m.provider ? ` · ${String(m.provider).toUpperCase()}` : "";
+      opt.textContent = `${String(m.label || m.id).toUpperCase()}${provider}`;
+      opt.title = m.description || m.id;
+      select.appendChild(opt);
+    });
+    if (entries.some((m) => m.id === current)) select.value = current;
+    else select.value = entries[0].id;
+  }
+
+  function updateProviderBadge(policy = {}) {
+    const badge = $("provider-badge");
+    if (!badge) return;
+    const provider = String(policy.active_provider || policy.default_provider || "").toLowerCase();
+    badge.classList.remove("provider-deepseek", "provider-gemini", "provider-offline");
+    if (provider === "deepseek") {
+      badge.textContent = "DEEPSEEK";
+      badge.classList.add("provider-deepseek");
+    } else if (provider === "gemini") {
+      badge.textContent = "GEMINI";
+      badge.classList.add("provider-gemini");
+    } else if (provider) {
+      badge.textContent = provider.toUpperCase();
+    } else {
+      badge.textContent = "--";
+      badge.classList.add("provider-offline");
+    }
+    const activeModel = policy.active_model || policy.default_model || "";
+    badge.title = `${provider ? provider.toUpperCase() : "UNKNOWN"} route${activeModel ? " · " + activeModel : ""}`
+      + (policy.preferred_provider ? ` (preference: ${String(policy.preferred_provider).toUpperCase()})` : "");
+    renderProviderRouting(policy);
+  }
+
+  function renderProviderRouting(policy = {}) {
+    if (!policy || !Object.keys(policy).length) return;
+    const pref = String(policy.preferred_provider || "auto").toUpperCase();
+    const defaultProvider = String(policy.default_provider || "--").toUpperCase();
+    const activeProvider = String(policy.active_provider || "--").toUpperCase();
+    const activeModel = policy.active_model || "--";
+    const activeTier = String(policy.active_tier || "--").toUpperCase();
+    const dot = $("provider-status-dot");
+    if (dot) dot.textContent = `PREF: ${pref}`;
+    const summary = $("provider-summary");
+    if (summary) {
+      summary.textContent =
+        `PREFERENCE   : ${pref}\n` +
+        `DEFAULT      : ${defaultProvider}\n` +
+        `ACTIVE       : ${activeModel} (${activeProvider} // ${activeTier})\n` +
+        `DEEPSEEK DEF : ${policy.deepseek_default ? "YES" : "NO"}  (fallback ${policy.default_deepseek_model || "deepseek-v4.1-flash-free"})\n` +
+        `GEMINI DEF   : ${policy.default_model || "gemini-3.5-flash-lite"}\n` +
+        `AUTH         : ${policy.auth_enabled ? "NOVA_ACCESS_TOKEN REQUIRED" : "LOCAL OPEN"}`;
+    }
+    const tierBox = $("tier-route-list");
+    if (tierBox) {
+      const routes = policy.tier_routes || {};
+      const tiers = Object.keys(routes);
+      if (!tiers.length) {
+        tierBox.innerHTML = `<div class="muted" style="font-size:12px;">No tier routes reported.</div>`;
+      } else {
+        tierBox.innerHTML = tiers.map((tier) => {
+          const providers = routes[tier] || {};
+          const entries = Object.entries(providers);
+          return entries.map(([prov, model]) => `
+            <div class="tier-route-row">
+              <span class="tier-name">${escapeHtml(tier.toUpperCase())}</span>
+              <span class="tier-model">${escapeHtml(model)}</span>
+              <span class="tier-provider">${escapeHtml(prov.toUpperCase())}</span>
+            </div>
+          `).join("");
+        }).join("");
+      }
+    }
+  }
+
+  function applyPolicy(policy) {
+    if (!policy) return;
+    state.policy = policy;
+    updateProviderBadge(policy);
+    renderModelSelector(policy.active_model, policy.allowed_models);
+    const authBadge = $("compliance-auth-badge");
+    if (authBadge) authBadge.textContent = policy.auth_enabled ? "AUTH: TOKEN REQUIRED" : "AUTH: LOCAL OPEN";
+    updateTokenButton();
+  }
+
+  async function loadComplianceStats(policy) {
+    const statsEl = $("compliance-stats");
+    if (!statsEl) return;
+    try {
+      const [memRes, misRes] = await Promise.all([
+        apiFetch("/api/memory/stats"),
+        apiFetch("/api/missions?status=all"),
+      ]);
+      const mem = memRes.ok ? await memRes.json() : {};
+      const mis = misRes.ok ? await misRes.json() : {};
+      const missions = mis.missions || [];
+      const activeCount = missions.filter((m) => m.status === "active").length;
+      statsEl.textContent =
+        `EPISODIC MEMORIES : ${mem.total_episodes ?? 0} (pinned ${mem.pinned_episodes ?? 0}, high urgency ${mem.high_urgency_events ?? 0})\n` +
+        `MISSIONS ACTIVE   : ${activeCount} / ${missions.length} total\n` +
+        `MEMORY ENGINE     : ${String(mem.engine || "--").toUpperCase()}\n` +
+        `PURGE TARGETS     : memory vault, missions, learning state, legacy JSON`;
+      if (policy) {
+        statsEl.textContent += `\nAUTH MODE         : ${policy.auth_enabled ? "NOVA_ACCESS_TOKEN" : "OPEN (localhost)"}`;
+      }
+    } catch (err) {
+      if (!err.authFailure) statsEl.textContent = `Stats unavailable: ${err.message}`;
+    }
+  }
+
+  async function loadPolicyStatus() {
+    try {
+      const res = await apiFetch("/api/policy/status");
+      if (!res.ok) throw new Error(await readErrorDetail(res));
+      const policy = await res.json();
+      applyPolicy(policy);
+      await loadComplianceStats(policy);
+    } catch (err) {
+      if (!err.authFailure) logEvent(`Policy status unavailable: ${err.message}`, "warn");
+    }
+  }
+
+  function renderLearningSnapshot(snap) {
+    const data = snap || {};
+    const corrections = data.corrections && typeof data.corrections === "object" ? data.corrections : {};
+    const feedback = data.feedback && typeof data.feedback === "object" ? data.feedback : {};
+    const useful = Number(feedback.useful || 0);
+    const dismissed = Number(feedback.dismissed || 0);
+    const badge = $("learning-feedback-badge");
+    if (badge) badge.textContent = `FEEDBACK ${useful}/${dismissed}`;
+    const counts = $("learning-feedback-counts");
+    if (counts) counts.textContent = `USEFUL ${useful} • DISMISSED ${dismissed}`;
+
+    const corrBox = $("corrections-list");
+    if (corrBox) {
+      const entries = Object.entries(corrections);
+      corrBox.innerHTML = entries.length
+        ? entries.map(([wrong, correct]) => `
+            <div class="lexicon-row">
+              <span><span class="lex-wrong">${escapeHtml(wrong)}</span> <span class="lex-arrow">→</span> <span class="lex-correct">${escapeHtml(correct)}</span></span>
+            </div>
+          `).join("")
+        : `<div class="muted">No corrections taught yet.</div>`;
+    }
+
+    const priorityBox = $("alert-priority-list");
+    if (priorityBox) {
+      const priorities = data.alert_priority && typeof data.alert_priority === "object" ? data.alert_priority : {};
+      const entries = Object.entries(priorities);
+      priorityBox.innerHTML = entries.length
+        ? entries.map(([key, value]) => {
+            const rendered = value && typeof value === "object" ? JSON.stringify(value) : String(value);
+            return `<div class="lexicon-row"><span>${escapeHtml(key)}</span><span class="mono" style="color:#cffaff;">${escapeHtml(rendered)}</span></div>`;
+          }).join("")
+        : `<div class="muted">No alert feedback recorded yet.</div>`;
+    }
+  }
+
+  async function loadLearning() {
+    try {
+      const res = await apiFetch("/api/learn/snapshot");
+      if (!res.ok) throw new Error(await readErrorDetail(res));
+      renderLearningSnapshot(await res.json());
+    } catch (err) {
+      if (!err.authFailure) {
+        logEvent(`Learning sync failed: ${err.message}`, "warn");
+      }
+    }
+  }
+
+  function refreshDeckData() {
+    loadPolicyStatus();
+    loadMissions();
+    loadTelemetrySnapshot();
+    loadLearning();
+    if (state.activeView === "memory") loadMemoryVault();
+  }
+
+  // Learning view controls
+  const correctionForm = $("correction-form");
+  if (correctionForm) {
+    correctionForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const wrong = ($("correction-wrong").value || "").trim();
+      const correct = ($("correction-correct").value || "").trim();
+      if (!wrong || !correct) {
+        toast("Enter both the heard term and the preferred term", 2600, "warn");
+        return;
+      }
+      const saveBtn = $("btn-save-correction");
+      if (saveBtn) saveBtn.disabled = true;
+      try {
+        const res = await apiFetch("/api/learn/correction", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ wrong, correct }),
+        });
+        if (!res.ok) throw new Error(await readErrorDetail(res));
+        $("correction-wrong").value = "";
+        $("correction-correct").value = "";
+        toast(`Learned correction: ${wrong} → ${correct}`, 2800, "ok");
+        logEvent(`Learned personal lexicon correction: ${wrong} → ${correct}`, "ok");
+        sfx.decoded();
+        loadLearning();
+      } catch (err) {
+        if (!err.authFailure) {
+          toast(`Correction failed: ${err.message}`, 4200, "error");
+          logEvent(`Correction failed: ${err.message}`, "alert");
+        }
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
+    });
+  }
+
+  async function sendAlertFeedback(signal) {
+    const payload = { signal };
+    if (state.lastAlertId) payload.alert_id = state.lastAlertId;
+    try {
+      const res = await apiFetch("/api/learn/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) throw new Error(await readErrorDetail(res));
+      toast(`Feedback recorded: ${signal.toUpperCase()}`, 2200, "ok");
+      logEvent(`Alert feedback recorded: ${signal.toUpperCase()}${state.lastAlertId ? " (" + state.lastAlertId + ")" : ""}`, "ok");
+      loadLearning();
+    } catch (err) {
+      if (!err.authFailure) toast(`Feedback failed: ${err.message}`, 4200, "error");
+    }
+  }
+  const fbUseful = $("btn-feedback-useful");
+  if (fbUseful) fbUseful.addEventListener("click", () => sendAlertFeedback("useful"));
+  const fbDismissed = $("btn-feedback-dismissed");
+  if (fbDismissed) fbDismissed.addEventListener("click", () => sendAlertFeedback("dismissed"));
+  const refreshLearningBtn = $("btn-refresh-learning");
+  if (refreshLearningBtn) refreshLearningBtn.addEventListener("click", () => { loadLearning(); loadPolicyStatus(); });
+
+  // Privacy purge (two-step confirmation; POST body uses literal confirm:true)
+  function setPurgeArmed(armed) {
+    state.purgeArmed = !!armed;
+    const row = $("purge-confirm-row");
+    const armBtn = $("btn-purge-arm");
+    if (row) row.classList.toggle("hidden", !state.purgeArmed);
+    if (armBtn) armBtn.classList.toggle("hidden", state.purgeArmed);
+  }
+  const purgeArmBtn = $("btn-purge-arm");
+  if (purgeArmBtn) purgeArmBtn.addEventListener("click", () => {
+    setPurgeArmed(true);
+    logEvent("Privacy purge armed — awaiting confirmation", "warn");
+    sfx.alert();
+  });
+  const purgeCancelBtn = $("btn-purge-cancel");
+  if (purgeCancelBtn) purgeCancelBtn.addEventListener("click", () => {
+    setPurgeArmed(false);
+    logEvent("Privacy purge cancelled", "info");
+  });
+  const purgeConfirmBtn = $("btn-purge-confirm");
+  if (purgeConfirmBtn) {
+    purgeConfirmBtn.addEventListener("click", async () => {
+      purgeConfirmBtn.disabled = true;
+      try {
+        const res = await apiFetch("/api/compliance/purge", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirm: true }),
+        });
+        if (!res.ok) throw new Error(await readErrorDetail(res));
+        const data = await res.json();
+        setPurgeArmed(false);
+        toast(`Privacy purge complete — ${data.episodes_deleted || 0} memories, ${data.missions_deleted || 0} missions wiped`, 3600, "ok");
+        logEvent(`Privacy purge complete: ${data.episodes_deleted || 0} episodes, ${data.missions_deleted || 0} missions deleted`, "ok");
+        if (state.selectedNode) { state.selectedNode = null; $("graph-inspector").classList.add("hidden"); }
+        refreshDeckData();
+        if (state.activeView === "memory") loadMemoryVault();
+      } catch (err) {
+        if (!err.authFailure) {
+          toast(`Purge failed: ${err.message}`, 4200, "error");
+          logEvent(`Purge failed: ${err.message}`, "alert");
+        }
+      } finally {
+        purgeConfirmBtn.disabled = false;
+      }
+    });
+  }
+
   // ── WebSocket 1: Live Telemetry & Cross-Spoke Event Bus ───────────────────
   function connectTelemetryWS() {
+    if (state.wsReconnectTimer) {
+      clearTimeout(state.wsReconnectTimer);
+      state.wsReconnectTimer = null;
+    }
+    if (state.wsTelemetry) {
+      const old = state.wsTelemetry;
+      state.wsTelemetry = null;
+      try { old.onclose = null; old.onerror = null; old.close(); } catch {}
+    }
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry?name=HOLODECK+COMMAND`);
+    const wsUrl = withTokenQuery(`${proto}://${location.host}/ws/telemetry?name=HOLODECK+COMMAND`);
+    let ws;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (err) {
+      setConnBadge("offline", "RECONNECTING");
+      state.wsReconnectTimer = setTimeout(connectTelemetryWS, 2500);
+      return;
+    }
     state.wsTelemetry = ws;
+    setConnBadge("connecting", "LINKING");
 
     ws.onopen = () => {
-      const badge = $("conn-indicator");
-      badge.className = "conn-badge";
-      $("conn-text").textContent = "NEURAL LINK ONLINE";
+      if (state.wsTelemetry !== ws) return;
+      state.wsReconnectAttempts = 0;
+      state.authRequired = false;
+      setConnBadge("", "NEURAL LINK ONLINE");
+      updateTokenButton();
       logEvent("Connected to N.O.V.A. Hyperion Telemetry Bus", "ok");
+      loadPolicyStatus();
     };
 
     ws.onmessage = (ev) => {
+      if (state.wsTelemetry !== ws) return;
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === "telemetry") {
@@ -249,6 +831,7 @@
           renderVisionResult(msg.payload);
           loadMissions();
         } else if (msg.type === "hazard_alert") {
+          if (msg.alert_id) state.lastAlertId = msg.alert_id;
           const tags = (msg.hazards || []).join(", ").toUpperCase();
           triggerHazardStrobe(`ALERT [${msg.urgency_score}/100] ${tags}: ${msg.summary || ""}`);
           logEvent(`HAZARD ALERT (${msg.urgency_score}): ${tags}`, "alert");
@@ -262,16 +845,31 @@
           logEvent(`Policy gate held command: ${(msg.command || "").toUpperCase()}`, "warn");
         } else if (msg.type === "model_changed") {
           $("model-selector").value = msg.model;
+          loadPolicyStatus();
         } else if (msg.type === "mission_added" || msg.type === "mission_updated") {
           loadMissions();
+        } else if (msg.type === "vault_purged") {
+          logEvent("Vault purge broadcast received", "warn");
+          loadMissions();
+          loadLearning();
         }
       } catch {}
     };
 
-    ws.onclose = () => {
-      $("conn-indicator").className = "conn-badge offline";
-      $("conn-text").textContent = "RECONNECTING";
-      setTimeout(connectTelemetryWS, 2500);
+    ws.onerror = () => {};
+
+    ws.onclose = (ev) => {
+      if (state.wsTelemetry !== ws) return;
+      state.wsTelemetry = null;
+      if (ev && ev.code === 1008) {
+        // Unauthorized WebSocket close: prompt for token instead of hammering.
+        handleAuthRequired("WebSocket rejected — enter a valid NOVA_ACCESS_TOKEN.");
+        return;
+      }
+      setConnBadge("offline", "RECONNECTING");
+      logEvent("Telemetry link lost — reconnecting", "warn");
+      const delay = Math.min(12000, 1500 * Math.pow(1.6, state.wsReconnectAttempts++));
+      state.wsReconnectTimer = setTimeout(connectTelemetryWS, delay);
     };
   }
 
@@ -431,7 +1029,7 @@
         setCoreState("listening", "CAPTURING 16KHZ ACOUSTIC STREAM");
         logEvent("Neural microphone engaged");
       } catch (err) {
-        toast(`Microphone error: ${err.message}`);
+        toast(`Microphone error: ${err.message}`, 4200, "error");
         logEvent(`Mic permission denied: ${err.message}`, "alert");
       }
     } else {
@@ -464,7 +1062,7 @@
         logEvent("Auto-VAD continuous acoustic sentry armed", "ok");
         toast("Auto-VAD Armed — speak anytime!");
       } catch (err) {
-        toast(`Mic access required for Auto-VAD: ${err.message}`);
+        toast(`Mic access required for Auto-VAD: ${err.message}`, 4200, "error");
       }
     } else {
       state.vadEnabled = false;
@@ -485,15 +1083,15 @@
     form.append("model", $("model-selector").value);
 
     try {
-      const res = await fetch("/api/decode?response_format=json", { method: "POST", body: form });
-      if (!res.ok) throw new Error(await res.text());
+      const res = await apiFetch("/api/decode?response_format=json", { method: "POST", body: form });
+      if (!res.ok) throw new Error(await readErrorDetail(res));
       const data = await res.json();
       renderDecodeResult(data);
       sfx.decoded();
       loadMissions();
     } catch (err) {
       setCoreState("alert", "DECODE ERROR");
-      toast(`Decode failed: ${err.message}`);
+      toast(`Decode failed: ${err.message}`, 4200, "error");
       logEvent(`Audio decode error: ${err.message}`, "alert");
     }
   }
@@ -608,12 +1206,12 @@
     logEvent(`Synthesizing voice (${voice}): "${clean.slice(0, 48)}"`);
 
     try {
-      const res = await fetch("/api/tts/speak", {
+      const res = await apiFetch("/api/tts/speak", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: clean, voice, style: "clear, natural, and warm" }),
       });
-      if (!res.ok) throw new Error("TTS fallback");
+      if (!res.ok) throw new Error(await readErrorDetail(res));
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
@@ -666,7 +1264,7 @@
         qs(".reticle-tag").textContent = "OPTICAL SENSOR // LIVE FEED LOCKED";
         logEvent("Optical Vision camera feed online", "ok");
       } catch (err) {
-        toast(`Camera error: ${err.message}`);
+        toast(`Camera error: ${err.message}`, 4200, "error");
       }
     } else {
       state.camStream.getTracks().forEach((t) => t.stop());
@@ -732,14 +1330,14 @@
     form.append("model", $("model-selector").value);
 
     try {
-      const res = await fetch("/api/vision/analyze", { method: "POST", body: form });
-      if (!res.ok) throw new Error(await res.text());
+      const res = await apiFetch("/api/vision/analyze", { method: "POST", body: form });
+      if (!res.ok) throw new Error(await readErrorDetail(res));
       const data = await res.json();
       renderVisionResult(data);
       sfx.decoded();
       loadMissions();
     } catch (err) {
-      toast(`Vision scan failed: ${err.message}`);
+      toast(`Vision scan failed: ${err.message}`, 4200, "error");
       logEvent(`Vision scan error: ${err.message}`, "alert");
     } finally {
       $("vision-scan-laser").classList.remove("scanning");
@@ -777,11 +1375,13 @@
   async function loadMemoryVault(query = "") {
     try {
       const [graphRes, listRes] = await Promise.all([
-        fetch("/api/memory/graph?limit=45"),
+        apiFetch("/api/memory/graph?limit=45"),
         query
-          ? fetch(`/api/memory/search?q=${encodeURIComponent(query)}&limit=25`)
-          : fetch("/api/memory/recent?limit=30"),
+          ? apiFetch(`/api/memory/search?q=${encodeURIComponent(query)}&limit=25`)
+          : apiFetch("/api/memory/recent?limit=30"),
       ]);
+      if (!graphRes.ok) throw new Error(await readErrorDetail(graphRes));
+      if (!listRes.ok) throw new Error(await readErrorDetail(listRes));
       const graphData = await graphRes.json();
       const listData = await listRes.json();
 
@@ -840,17 +1440,60 @@
   }
 
   async function togglePinEpisode(id) {
-    await fetch(`/api/memory/${id}/pin`, { method: "POST" });
-    loadMemoryVault($("memory-search-input").value.trim());
+    try {
+      const res = await apiFetch(`/api/memory/${id}/pin`, { method: "POST" });
+      if (!res.ok) throw new Error(await readErrorDetail(res));
+      loadMemoryVault($("memory-search-input").value.trim());
+    } catch (err) {
+      if (!err.authFailure) toast(`Pin failed: ${err.message}`, 3600, "error");
+    }
   }
   async function deleteEpisode(id) {
-    await fetch(`/api/memory/${id}`, { method: "DELETE" });
-    if (state.selectedNode && state.selectedNode.id === id) {
-      $("graph-inspector").classList.add("hidden");
-      state.selectedNode = null;
+    try {
+      const res = await apiFetch(`/api/memory/${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error(await readErrorDetail(res));
+      if (state.selectedNode && state.selectedNode.id === id) {
+        $("graph-inspector").classList.add("hidden");
+        state.selectedNode = null;
+      }
+      loadMemoryVault($("memory-search-input").value.trim());
+      toast("Memory episode purged", 2400, "ok");
+    } catch (err) {
+      if (!err.authFailure) toast(`Purge failed: ${err.message}`, 3600, "error");
     }
-    loadMemoryVault($("memory-search-input").value.trim());
-    toast("Memory episode purged");
+  }
+
+  // Export vault via authenticated fetch → blob download (Bearer header works
+  // even when NOVA_ACCESS_TOKEN is enabled; plain <a href> would 401).
+  const exportBtn = $("btn-export-vault");
+  if (exportBtn) {
+    exportBtn.addEventListener("click", async () => {
+      try {
+        exportBtn.disabled = true;
+        const res = await apiFetch("/api/memory/export");
+        if (!res.ok) throw new Error(await readErrorDetail(res));
+        const blob = await res.blob();
+        const disposition = res.headers.get("Content-Disposition") || "";
+        const match = /filename="([^"]+)"/.exec(disposition);
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = match ? match[1] : "nova_neural_vault_export.json";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        toast("Vault export downloaded", 2400, "ok");
+        logEvent("Neural memory vault exported", "ok");
+      } catch (err) {
+        if (!err.authFailure) {
+          toast(`Export failed: ${err.message}`, 4200, "error");
+          logEvent(`Export failed: ${err.message}`, "alert");
+        }
+      } finally {
+        exportBtn.disabled = false;
+      }
+    });
   }
 
   $("btn-inspector-speak").addEventListener("click", () => state.selectedNode && speakTextAloud(state.selectedNode.transcript));
@@ -887,7 +1530,7 @@
 
     let fullText = "";
     try {
-      const res = await fetch("/api/agent/chat", {
+      const res = await apiFetch("/api/agent/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -896,6 +1539,7 @@
           model: $("model-selector").value,
         }),
       });
+      if (!res.ok) throw new Error(await readErrorDetail(res));
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
@@ -954,7 +1598,8 @@
   // ── Tactical Mission Queue ────────────────────────────────────────────────
   async function loadMissions() {
     try {
-      const res = await fetch("/api/missions?status=all");
+      const res = await apiFetch("/api/missions?status=all");
+      if (!res.ok) throw new Error(await readErrorDetail(res));
       const data = await res.json();
       const missions = data.missions || [];
       const activeCount = missions.filter((m) => m.status === "active").length;
@@ -979,20 +1624,33 @@
           <button class="btn-mini btn-danger" title="Remove">×</button>
         `;
         el.querySelector("input").addEventListener("change", async (ev) => {
-          await fetch(`/api/missions/${m.id}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ status: ev.target.checked ? "completed" : "active" }),
-          });
-          loadMissions();
+          try {
+            const res = await apiFetch(`/api/missions/${m.id}`, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ status: ev.target.checked ? "completed" : "active" }),
+            });
+            if (!res.ok) throw new Error(await readErrorDetail(res));
+            loadMissions();
+          } catch (err) {
+            if (!err.authFailure) toast(`Mission update failed: ${err.message}`, 3600, "error");
+            loadMissions();
+          }
         });
         el.querySelector("button").addEventListener("click", async () => {
-          await fetch(`/api/missions/${m.id}`, { method: "DELETE" });
-          loadMissions();
+          try {
+            const res = await apiFetch(`/api/missions/${m.id}`, { method: "DELETE" });
+            if (!res.ok) throw new Error(await readErrorDetail(res));
+            loadMissions();
+          } catch (err) {
+            if (!err.authFailure) toast(`Mission delete failed: ${err.message}`, 3600, "error");
+          }
         });
         list.appendChild(el);
       });
-    } catch {}
+    } catch (err) {
+      if (!err.authFailure) logEvent(`Mission sync failed: ${err.message}`, "warn");
+    }
   }
 
   $("mission-add-form").addEventListener("submit", async (e) => {
@@ -1000,27 +1658,33 @@
     const title = $("mission-title-input").value.trim();
     if (!title) return;
     const priority = $("mission-priority-input").value;
-    await fetch("/api/missions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title, priority }),
-    });
-    $("mission-title-input").value = "";
-    loadMissions();
-    sfx.click();
+    try {
+      const res = await apiFetch("/api/missions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title, priority }),
+      });
+      if (!res.ok) throw new Error(await readErrorDetail(res));
+      $("mission-title-input").value = "";
+      loadMissions();
+      toast("Mission added", 2000, "ok");
+      sfx.click();
+    } catch (err) {
+      if (!err.authFailure) toast(`Mission add failed: ${err.message}`, 3600, "error");
+    }
   });
 
   // ── Remote Spoke Command Dispatch ─────────────────────────────────────────
   async function dispatchSpokeCommand(cmd, confirmed = false) {
     try {
-      const res = await fetch("/api/spokes/dispatch", {
+      const res = await apiFetch("/api/spokes/dispatch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ command: cmd, confirmed }),
       });
       if (!res.ok) {
-        const errText = await res.text();
-        toast(`Dispatch rejected: ${errText}`);
+        const errText = await readErrorDetail(res);
+        toast(`Dispatch rejected: ${errText}`, 4200, "error");
         logEvent(`Dispatch rejected (${cmd}): ${errText}`, "alert");
         return;
       }
@@ -1030,10 +1694,11 @@
         logEvent(`Awaiting confirmation for gated command: ${cmd.toUpperCase()}`, "warn");
         return;
       }
-      toast(`Dispatched ${cmd.toUpperCase()} → ${data.count} node(s)`);
+      toast(`Dispatched ${cmd.toUpperCase()} → ${data.count} node(s)`, 2600, "ok");
       sfx.click();
+      logEvent(`Dispatched ${cmd.toUpperCase()} to ${data.count} spoke(s)`, "ok");
     } catch (err) {
-      toast(`Dispatch error: ${err.message}`);
+      if (!err.authFailure) toast(`Dispatch error: ${err.message}`, 4200, "error");
     }
   }
 
@@ -1043,10 +1708,13 @@
 
   async function loadTelemetrySnapshot() {
     try {
-      const res = await fetch("/api/telemetry");
+      const res = await apiFetch("/api/telemetry");
+      if (!res.ok) throw new Error(await readErrorDetail(res));
       const data = await res.json();
       updateTelemetryUI(data, data.spokes || []);
-    } catch {}
+    } catch (err) {
+      if (!err.authFailure) logEvent(`Telemetry snapshot failed: ${err.message}`, "warn");
+    }
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────
@@ -1065,20 +1733,34 @@
   async function boot() {
     try {
       const res = await fetch("/health");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const info = await res.json();
-      if (info.model) $("model-selector").value = info.model;
+      state.modelsCatalog = Array.isArray(info.models) ? info.models : [];
       const pol = info.policy || {};
+      applyPolicy(Object.assign({
+        active_model: info.model,
+        allowed_models: pol.allowed_models,
+      }, pol));
+      const provider = String(pol.active_provider || "unknown").toUpperCase();
       const authState = pol.auth_enabled ? "AUTH ON" : "AUTH OPEN";
       logEvent(
-        `N.O.V.A. ${info.codename || "HYPERION"} v${info.version} initialized (${info.model} | ${authState})`,
+        `N.O.V.A. ${info.codename || "HYPERION"} v${info.version} initialized (${provider} · ${info.model} | ${authState})`,
         "ok"
       );
+      if (pol.auth_enabled && !state.authToken) {
+        state.authRequired = true;
+        updateTokenButton();
+        setConnBadge("offline", "AUTH REQUIRED");
+        openAuthModal("This Hub has NOVA_ACCESS_TOKEN enabled. Enter your access token to unlock the Command Deck.");
+        logEvent("Hub requires NOVA_ACCESS_TOKEN — authentication needed", "warn");
+        return;
+      }
     } catch (err) {
       logEvent(`Hub handshake pending: ${err.message}`, "warn");
+      setConnBadge("offline", "HUB OFFLINE");
     }
     connectTelemetryWS();
-    loadMissions();
-    loadTelemetrySnapshot();
+    refreshDeckData();
   }
 
   boot();

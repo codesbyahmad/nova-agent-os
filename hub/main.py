@@ -1,7 +1,26 @@
+"""N.O.V.A. Agent OS v5.0 — Hyperion Neural Hub (FastAPI).
+
+Security model
+--------------
+* When ``NOVA_ACCESS_TOKEN`` is set, EVERY ``/api/*`` HTTP route is gated by the
+  ``enforce_access_token`` middleware (constant-time comparison) and every
+  ``/ws/*`` endpoint verifies the token before accepting. ``/health`` and ``/``
+  stay public so local launchers can probe liveness.
+* CORS is restricted to localhost origins (plus optional ``NOVA_CORS_ORIGINS``).
+* Uploads, query parameters, path IDs and WebSocket control frames are validated
+  and size-limited.
+* OS/device command execution is policy-gated through ``core.command_executor``
+  (allowlist + explicit confirmation for high-impact commands).
+
+This module never imports ``google.genai`` directly: all model SDK usage lives
+behind ``core.providers``.
+"""
+
 import asyncio
 import contextlib
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -14,6 +33,7 @@ from fastapi import (
     Header,
     HTTPException,
     Query,
+    Request,
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
@@ -21,8 +41,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from google.genai import types as genai_types
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from core import (
     AVAILABLE_MODELS,
@@ -38,8 +57,13 @@ from core import (
     get_policy_status,
     require_rest_token,
     resolve_model,
+    verify_access_token,
     verify_ws_token,
 )
+from core.brain import ALLOWED_VOICE_IDS, detect_image_mime
+from core.command_executor import validate_command_args
+from core.compliance import purge_persisted_data
+from core.learning import AdaptiveLearner
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
@@ -47,6 +71,29 @@ STATIC_DIR = BASE_DIR / "static"
 load_dotenv(BASE_DIR / ".env")
 
 nova: Optional[NovaOrchestrator] = None
+
+# ─── Validation limits ────────────────────────────────────────────────────────
+
+MAX_AUDIO_UPLOAD_BYTES = int(os.environ.get("NOVA_MAX_AUDIO_BYTES", str(15 * 1024 * 1024)))
+MAX_IMAGE_UPLOAD_BYTES = int(os.environ.get("NOVA_MAX_IMAGE_BYTES", str(10 * 1024 * 1024)))
+MAX_WS_AUDIO_BYTES = int(os.environ.get("NOVA_MAX_WS_AUDIO_BYTES", str(20 * 1024 * 1024)))
+
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{0,63}$")
+_PLATFORM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,31}$")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
+_ALLOWED_SAMPLE_RATES = {8000, 16000, 22050, 24000, 44100, 48000}
+_ALLOWED_WS_MIME = {
+    "audio/pcm",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/webm",
+    "audio/ogg",
+    "audio/mp4",
+    "audio/mpeg",
+}
+_ALLOWED_AUDIO_EXTRA_TYPES = {"application/octet-stream", "video/webm", "video/mp4"}
+_ALLOWED_IMAGE_MIMES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 
 
 def check_token(authorization: Optional[str] = Header(default=None), token: Optional[str] = None):
@@ -57,6 +104,42 @@ def _require_nova() -> NovaOrchestrator:
     if nova is None:
         raise HTTPException(status_code=503, detail="Neural Hub initializing")
     return nova
+
+
+def _validate_id(value: str, label: str = "id") -> str:
+    if not _ID_RE.match(value or ""):
+        raise HTTPException(status_code=400, detail=f"Invalid {label}")
+    return value
+
+
+def _validate_platform(value: str) -> str:
+    cleaned = (value or "").strip()
+    if not _PLATFORM_RE.match(cleaned):
+        raise HTTPException(status_code=400, detail="Invalid platform identifier")
+    return cleaned
+
+
+def _sanitize_label(value: Optional[str], default: str, max_len: int = 64) -> str:
+    raw = _CONTROL_RE.sub("", value or "").strip()
+    return (raw or default)[:max_len]
+
+
+def _validate_audio_content_type(content_type: Optional[str]) -> None:
+    ct = (content_type or "").split(";")[0].strip().lower()
+    if not ct:
+        return
+    if ct.startswith("audio/") or ct in _ALLOWED_AUDIO_EXTRA_TYPES:
+        return
+    raise HTTPException(status_code=415, detail="Unsupported audio content type")
+
+
+def _resolve_requested_model(model: Optional[str], default_model: str) -> Optional[str]:
+    if not model:
+        return None
+    try:
+        return resolve_model(requested=model, default_model=default_model)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @asynccontextmanager
@@ -72,18 +155,48 @@ async def lifespan(app: FastAPI):
         missions=MissionQueueStore(persist_dir=persist_dir),
         mesh=SpokeMeshManager(),
         telemetry=SystemTelemetryMonitor(),
+        learner=AdaptiveLearner(),
     )
-    yield
+    try:
+        yield
+    finally:
+        aclose = getattr(nova.brain, "aclose", None)
+        if aclose is not None:
+            with contextlib.suppress(Exception):
+                await aclose()
 
 
 app = FastAPI(title="N.O.V.A. Agent OS — Hyperion Neural Hub", version="5.0.0", lifespan=lifespan)
 
+
+# ─── Auth middleware (all /api/*) + localhost-only CORS ───────────────────────
+
+@app.middleware("http")
+async def enforce_access_token(request: Request, call_next):
+    path = request.url.path
+    if path == "/api" or path.startswith("/api/"):
+        if not verify_access_token(
+            authorization=request.headers.get("authorization"),
+            query_token=request.query_params.get("token"),
+        ):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized Spoke"})
+    return await call_next(request)
+
+
+# Registered AFTER the auth middleware so CORS wraps it (401s stay readable by
+# local browser UIs). Origins are limited to localhost unless explicitly extended.
+_extra_cors_origins = [
+    origin.strip()
+    for origin in os.environ.get("NOVA_CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_extra_cors_origins,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 if STATIC_DIR.exists():
@@ -93,25 +206,69 @@ if STATIC_DIR.exists():
 # ─── Request Schemas ──────────────────────────────────────────────────────────
 
 class ModelSelectRequest(BaseModel):
-    model: str
+    model: str = Field(..., min_length=1, max_length=80)
 
 
 class SpeakRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1200)
-    voice: str = Field(default="Kore")
-    style: str = Field(default="clear, natural, and warm")
+    voice: str = Field(default="Kore", max_length=32)
+    style: str = Field(default="clear, natural, and warm", max_length=200)
+
+    @field_validator("text")
+    @classmethod
+    def _text_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("text must not be blank")
+        return value
+
+    @field_validator("voice")
+    @classmethod
+    def _known_voice(cls, value: str) -> str:
+        if value not in ALLOWED_VOICE_IDS:
+            raise ValueError(f"voice must be one of {sorted(ALLOWED_VOICE_IDS)}")
+        return value
 
 
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
-    history: list[dict[str, str]] = Field(default_factory=list)
-    model: Optional[str] = None
+    history: list[dict[str, str]] = Field(default_factory=list, max_length=20)
+    model: Optional[str] = Field(default=None, max_length=80)
+
+    @field_validator("message")
+    @classmethod
+    def _message_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("message must not be blank")
+        return value
+
+    @field_validator("history")
+    @classmethod
+    def _clean_history(cls, value: list[dict[str, str]]) -> list[dict[str, str]]:
+        cleaned: list[dict[str, str]] = []
+        for turn in value:
+            if not isinstance(turn, dict):
+                raise ValueError("history entries must be JSON objects")
+            role = str(turn.get("role", "user")).strip().lower()
+            if role not in {"user", "assistant", "system"}:
+                raise ValueError("history role must be user, assistant, or system")
+            text = str(turn.get("text", ""))
+            if len(text) > 2000:
+                raise ValueError("history text too long (max 2000 chars)")
+            cleaned.append({"role": role, "text": text})
+        return cleaned
 
 
 class MissionCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=300)
     priority: Literal["low", "medium", "high", "critical"] = "medium"
-    due_hint: str = ""
+    due_hint: str = Field(default="", max_length=200)
+
+    @field_validator("title")
+    @classmethod
+    def _title_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("title must not be blank")
+        return value.strip()
 
 
 class MissionUpdateRequest(BaseModel):
@@ -119,10 +276,35 @@ class MissionUpdateRequest(BaseModel):
 
 
 class SpokeDispatchRequest(BaseModel):
-    command: str = Field(..., min_length=1)
-    target_spoke_id: Optional[str] = None
+    command: str = Field(..., min_length=1, max_length=64)
+    target_spoke_id: Optional[str] = Field(
+        default=None, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$"
+    )
     args: dict[str, Any] = Field(default_factory=dict)
-    confirmed: bool = False
+    # StrictBool: only a literal JSON true unlocks high-impact commands.
+    confirmed: StrictBool = False
+
+
+class LearningCorrectionRequest(BaseModel):
+    wrong: str = Field(..., min_length=1, max_length=120)
+    correct: str = Field(..., min_length=1, max_length=120)
+
+    @field_validator("wrong", "correct")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("value must not be blank")
+        return cleaned
+
+
+class LearningFeedbackRequest(BaseModel):
+    signal: Literal["useful", "dismissed"]
+    alert_id: Optional[str] = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_\-]+$")
+
+
+class PurgeRequest(BaseModel):
+    confirm: StrictBool = False
 
 
 # ─── Command Deck Root & Health ───────────────────────────────────────────────
@@ -137,18 +319,30 @@ async def root_hud():
 
 @app.get("/health")
 async def health():
-    active_model = nova.brain.model if nova else os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    active_model = nova.brain.model if nova else resolve_model()
+    models = AVAILABLE_MODELS
+    provider_status = None
+    if nova is not None:
+        if hasattr(nova.brain, "available_models"):
+            models = nova.brain.available_models()
+        if hasattr(nova.brain, "provider_status"):
+            provider_status = nova.brain.provider_status()
     return {
         "status": "online",
+        "service": "nova-hub",
         "system": "N.O.V.A. Agent OS",
         "codename": "HYPERION",
         "version": "5.0.0",
+        "pid": os.getpid(),
+        "instance_root": str(BASE_DIR.parent),
         "model": active_model,
         "tts_model": nova.brain.tts_model if nova else "gemini-3.8-flash-lite-tts",
         "live_model": nova.brain.live_transcribe_model if nova else "gemini-3.5-transcribe-live",
         "memory_engine": nova.memory.engine_name if nova else "initializing",
+        "connected_spokes": len(nova.mesh.list_spokes()) if nova else 0,
         "policy": get_policy_status(active_model=active_model),
-        "models": AVAILABLE_MODELS,
+        "provider_status": provider_status,
+        "models": models,
         "voices": AVAILABLE_VOICES,
     }
 
@@ -159,7 +353,7 @@ async def policy_status(
     token: Optional[str] = Query(default=None),
 ):
     check_token(authorization, token)
-    active_model = nova.brain.model if nova else os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    active_model = nova.brain.model if nova else resolve_model()
     return get_policy_status(active_model=active_model)
 
 
@@ -182,31 +376,34 @@ async def set_model(req: ModelSelectRequest, authorization: Optional[str] = Head
 async def api_decode(
     file: UploadFile = File(...),
     platform: str = Form(default="web-hud"),
-    model: Optional[str] = Form(default=None),
+    model: Optional[str] = Form(default=None, max_length=80),
     response_format: Literal["json", "text", "sse"] = Query(default="json"),
     authorization: Optional[str] = Header(default=None),
 ):
     check_token(authorization)
     orch = _require_nova()
 
-    data = await file.read()
+    _validate_audio_content_type(file.content_type)
+    safe_platform = _validate_platform(platform)
+
+    data = await file.read(MAX_AUDIO_UPLOAD_BYTES + 1)
     if not data:
         raise HTTPException(status_code=400, detail="Empty audio stream")
+    if len(data) > MAX_AUDIO_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Audio payload exceeds size limit")
 
-    resolved_model: Optional[str] = None
-    if model:
-        try:
-            resolved_model = resolve_model(requested=model, default_model=orch.brain.model)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+    resolved_model = _resolve_requested_model(model, orch.brain.model)
 
     if response_format == "sse":
         async def sse_gen():
             yield f"data: {json.dumps({'type': 'state', 'state': 'thinking'})}\n\n"
-            async for token in orch.brain.stream_plain_decode(
-                data, mime_type=file.content_type, model_override=resolved_model
-            ):
-                yield f"data: {json.dumps({'type': 'chunk', 'text': token})}\n\n"
+            try:
+                async for token in orch.brain.stream_plain_decode(
+                    data, mime_type=file.content_type, model_override=resolved_model
+                ):
+                    yield f"data: {json.dumps({'type': 'chunk', 'text': token})}\n\n"
+            except Exception as exc:
+                yield f"data: {json.dumps({'type': 'error', 'detail': type(exc).__name__})}\n\n"
             yield f"data: {json.dumps({'type': 'done', 'state': 'happy'})}\n\n"
 
         return StreamingResponse(sse_gen(), media_type="text/event-stream")
@@ -214,7 +411,7 @@ async def api_decode(
     result = await orch.execute_audio_pipeline(
         audio_bytes=data,
         mime_type=file.content_type,
-        platform=platform,
+        platform=safe_platform,
         model_override=resolved_model,
     )
     if response_format == "text":
@@ -227,34 +424,40 @@ async def api_decode(
 @app.post("/api/vision/analyze")
 async def api_vision_analyze(
     file: UploadFile = File(...),
-    prompt: str = Form(default=""),
+    prompt: str = Form(default="", max_length=1000),
     platform: str = Form(default="web-hud"),
-    model: Optional[str] = Form(default=None),
+    model: Optional[str] = Form(default=None, max_length=80),
     authorization: Optional[str] = Header(default=None),
 ):
     check_token(authorization)
     orch = _require_nova()
-    img_bytes = await file.read()
+
+    safe_platform = _validate_platform(platform)
+    img_bytes = await file.read(MAX_IMAGE_UPLOAD_BYTES + 1)
     if not img_bytes:
         raise HTTPException(status_code=400, detail="Empty image frame")
+    if len(img_bytes) > MAX_IMAGE_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Image payload exceeds size limit")
 
-    resolved_model: Optional[str] = None
-    if model:
-        try:
-            resolved_model = resolve_model(requested=model, default_model=orch.brain.model)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+    declared = (file.content_type or "").split(";")[0].strip().lower()
+    if declared and declared != "application/octet-stream" and not declared.startswith("image/"):
+        raise HTTPException(status_code=415, detail="Unsupported image content type")
+    detected_mime = detect_image_mime(img_bytes, file.content_type)
+    if detected_mime not in _ALLOWED_IMAGE_MIMES:
+        raise HTTPException(status_code=415, detail="Unsupported image format")
+
+    resolved_model = _resolve_requested_model(model, orch.brain.model)
 
     return await orch.execute_vision_pipeline(
         image_bytes=img_bytes,
-        mime_type=file.content_type,
+        mime_type=detected_mime,
         prompt_hint=prompt,
-        platform=platform,
+        platform=safe_platform,
         model_override=resolved_model,
     )
 
 
-# ─── Two-Way Neural Voice Synthesis (Gemini 3.8 TTS) ──────────────────────────
+# ─── Two-Way Neural Voice Synthesis (TTS via capable provider) ────────────────
 
 @app.post("/api/tts/speak")
 async def api_tts_speak(req: SpeakRequest, authorization: Optional[str] = Header(default=None)):
@@ -274,7 +477,7 @@ async def api_tts_speak(req: SpeakRequest, authorization: Optional[str] = Header
             },
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=str(exc))
+        raise HTTPException(status_code=502, detail=f"Speech synthesis failed ({type(exc).__name__})")
 
 
 # ─── Streaming Agent Command Terminal ─────────────────────────────────────────
@@ -283,13 +486,7 @@ async def api_tts_speak(req: SpeakRequest, authorization: Optional[str] = Header
 async def api_agent_chat(req: ChatRequest, authorization: Optional[str] = Header(default=None)):
     check_token(authorization)
     orch = _require_nova()
-
-    resolved_model: Optional[str] = None
-    if req.model:
-        try:
-            resolved_model = resolve_model(requested=req.model, default_model=orch.brain.model)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+    resolved_model = _resolve_requested_model(req.model, orch.brain.model)
 
     async def event_stream():
         try:
@@ -300,7 +497,7 @@ async def api_agent_chat(req: ChatRequest, authorization: Optional[str] = Header
             ):
                 yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
         except Exception as exc:
-            yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'detail': type(exc).__name__})}\n\n"
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 
@@ -309,7 +506,7 @@ async def api_agent_chat(req: ChatRequest, authorization: Optional[str] = Header
 
 @app.get("/api/memory/search")
 async def search_memory(
-    q: str = Query(..., min_length=1),
+    q: str = Query(..., min_length=1, max_length=500),
     limit: int = Query(default=10, ge=1, le=50),
     authorization: Optional[str] = Header(default=None),
 ):
@@ -350,6 +547,7 @@ async def memory_graph(
 async def pin_memory(episode_id: str, authorization: Optional[str] = Header(default=None)):
     check_token(authorization)
     orch = _require_nova()
+    episode_id = _validate_id(episode_id, "episode_id")
     pinned = await orch.memory.toggle_pin(episode_id)
     if pinned is None:
         raise HTTPException(status_code=404, detail="Episode not found")
@@ -360,6 +558,7 @@ async def pin_memory(episode_id: str, authorization: Optional[str] = Header(defa
 async def delete_memory(episode_id: str, authorization: Optional[str] = Header(default=None)):
     check_token(authorization)
     orch = _require_nova()
+    episode_id = _validate_id(episode_id, "episode_id")
     deleted = await orch.memory.delete_episode(episode_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Episode not found")
@@ -382,10 +581,12 @@ async def export_memory(authorization: Optional[str] = Header(default=None)):
 
 @app.get("/api/missions")
 async def get_missions(
-    status: str = Query(default="all"),
+    status: str = Query(default="all", max_length=16),
     authorization: Optional[str] = Header(default=None),
 ):
     check_token(authorization)
+    if status not in {"all", "active", "completed", "dismissed"}:
+        raise HTTPException(status_code=400, detail="Invalid status filter")
     orch = _require_nova()
     return {"missions": await orch.missions.list_missions(status=status)}
 
@@ -407,6 +608,7 @@ async def patch_mission(
 ):
     check_token(authorization)
     orch = _require_nova()
+    mission_id = _validate_id(mission_id, "mission_id")
     updated = await orch.missions.update_status(mission_id, req.status)
     if not updated:
         raise HTTPException(status_code=404, detail="Mission not found")
@@ -418,6 +620,7 @@ async def patch_mission(
 async def remove_mission(mission_id: str, authorization: Optional[str] = Header(default=None)):
     check_token(authorization)
     orch = _require_nova()
+    mission_id = _validate_id(mission_id, "mission_id")
     ok = await orch.missions.delete_mission(mission_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Mission not found")
@@ -459,12 +662,17 @@ async def dispatch_spoke_command(
             "delivered_to": [],
             "count": 0,
         }
+    try:
+        clean_args = validate_command_args(req.args)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     result = await orch.mesh.dispatch_command(
         command=decision.command,
         target_spoke_id=req.target_spoke_id,
-        args=req.args,
+        args=clean_args,
+        confirmed=(req.confirmed is True),
     )
-    return {**result, "status": "dispatched", "requires_confirmation": decision.requires_confirmation}
+    return {**result, "requires_confirmation": decision.requires_confirmation}
 
 
 @app.get("/api/telemetry")
@@ -481,25 +689,97 @@ async def get_telemetry(authorization: Optional[str] = Header(default=None)):
     return snap
 
 
+# ─── Adaptive Learning (Corrections & Feedback) + Compliance Purge ────────────
+
+@app.post("/api/learn/correction")
+async def learn_correction(
+    req: LearningCorrectionRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    check_token(authorization)
+    orch = _require_nova()
+    if orch.learner is None:
+        raise HTTPException(status_code=503, detail="Adaptive learner unavailable")
+    result = await orch.learner.correction(wrong=req.wrong, correct=req.correct)
+    return {"status": "learned", **result}
+
+
+@app.post("/api/learn/feedback")
+async def learn_feedback(
+    req: LearningFeedbackRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    check_token(authorization)
+    orch = _require_nova()
+    if orch.learner is None:
+        raise HTTPException(status_code=503, detail="Adaptive learner unavailable")
+    result = await orch.learner.feedback(signal=req.signal, alert_id=req.alert_id)
+    return {"status": "recorded", **result}
+
+
+@app.get("/api/learn/snapshot")
+async def learn_snapshot(authorization: Optional[str] = Header(default=None)):
+    check_token(authorization)
+    orch = _require_nova()
+    if orch.learner is None:
+        raise HTTPException(status_code=503, detail="Adaptive learner unavailable")
+    return await orch.learner.snapshot()
+
+
+@app.post("/api/compliance/purge")
+async def compliance_purge(
+    req: PurgeRequest,
+    authorization: Optional[str] = Header(default=None),
+):
+    """Destructive purge of episodic memory, missions, learning state & legacy JSON."""
+    check_token(authorization)
+    if req.confirm is not True:
+        raise HTTPException(status_code=400, detail="Destructive purge requires confirm=true")
+    orch = _require_nova()
+    episodes_deleted = await orch.memory.purge_all()
+    missions_deleted = await orch.missions.purge_all()
+    if orch.learner is not None:
+        await orch.learner.purge()
+    purge_persisted_data()
+    await orch.mesh.broadcast({"type": "vault_purged"})
+    return {
+        "status": "purged",
+        "episodes_deleted": episodes_deleted,
+        "missions_deleted": missions_deleted,
+    }
+
+
 # ─── WebSocket 1: Spoke Audio Channel (v3.0 Compatible + Mesh Registered) ─────
+
+def _parse_ws_control(packet_text: str) -> Optional[dict[str, Any]]:
+    try:
+        msg = json.loads(packet_text)
+    except (ValueError, TypeError):
+        return None
+    return msg if isinstance(msg, dict) else None
+
 
 @app.websocket("/ws/audio")
 async def ws_audio_channel(
     websocket: WebSocket,
-    platform: str = Query(default="windows"),
-    name: Optional[str] = Query(default=None),
+    platform: str = Query(default="windows", max_length=32),
+    name: Optional[str] = Query(default=None, max_length=128),
     token: Optional[str] = Query(default=None),
 ):
     if not verify_ws_token(query_token=token, authorization=websocket.headers.get("authorization")):
         await websocket.close(code=1008, reason="Unauthorized")
         return
+    if not _PLATFORM_RE.match((platform or "").strip()):
+        await websocket.close(code=1008, reason="Invalid platform")
+        return
 
     await websocket.accept()
     orch = _require_nova()
+    safe_name = _sanitize_label(name, f"{platform.upper()} SPOKE")
     spoke = await orch.mesh.register(
         websocket=websocket,
         platform=platform,
-        name=name or f"{platform.upper()} SPOKE",
+        name=safe_name,
         role="audio-spoke",
         capabilities=["audio", "os-commands", "alerts"],
     )
@@ -527,19 +807,57 @@ async def ws_audio_channel(
                 break
             orch.mesh.touch(spoke.spoke_id)
             if "bytes" in packet and packet["bytes"] is not None:
-                pcm_buffer.extend(packet["bytes"])
+                chunk = packet["bytes"]
+                if len(pcm_buffer) + len(chunk) > MAX_WS_AUDIO_BYTES:
+                    pcm_buffer.clear()
+                    orch.mesh.touch(spoke.spoke_id, state="idle")
+                    await websocket.send_json({"type": "state", "state": "idle"})
+                    await websocket.send_json({"type": "error", "detail": "Audio buffer limit exceeded"})
+                    continue
+                pcm_buffer.extend(chunk)
             elif "text" in packet and packet["text"] is not None:
-                msg = json.loads(packet["text"])
+                msg = _parse_ws_control(packet["text"])
+                if msg is None:
+                    await websocket.send_json({"type": "error", "detail": "Malformed JSON control frame"})
+                    continue
                 action = msg.get("action")
 
                 if action == "ping":
                     await websocket.send_json({"type": "pong", "ts": msg.get("ts")})
                 elif action == "start":
+                    raw_sr = msg.get("sample_rate", 16000)
+                    raw_ch = msg.get("channels", 1)
+                    if isinstance(raw_sr, bool) or isinstance(raw_ch, bool):
+                        await websocket.send_json({"type": "error", "detail": "Invalid audio parameters"})
+                        continue
+                    try:
+                        new_sr = int(raw_sr)
+                        new_ch = int(raw_ch)
+                    except (TypeError, ValueError):
+                        await websocket.send_json({"type": "error", "detail": "Invalid audio parameters"})
+                        continue
+                    if new_sr not in _ALLOWED_SAMPLE_RATES or new_ch not in (1, 2):
+                        await websocket.send_json({"type": "error", "detail": "Unsupported audio parameters"})
+                        continue
+                    new_mime = str(msg.get("mime_type", "audio/pcm")).strip().lower()
+                    if new_mime not in _ALLOWED_WS_MIME:
+                        await websocket.send_json({"type": "error", "detail": "Unsupported audio mime_type"})
+                        continue
+                    requested_model = msg.get("model")
+                    new_model_override: Optional[str] = None
+                    if requested_model:
+                        try:
+                            new_model_override = resolve_model(
+                                requested=str(requested_model), default_model=orch.brain.model
+                            )
+                        except ValueError as exc:
+                            await websocket.send_json({"type": "error", "detail": str(exc)})
+                            continue
                     pcm_buffer.clear()
-                    sample_rate = int(msg.get("sample_rate", 16000))
-                    channels = int(msg.get("channels", 1))
-                    mime_type = msg.get("mime_type", "audio/pcm")
-                    model_override = msg.get("model") or None
+                    sample_rate = new_sr
+                    channels = new_ch
+                    mime_type = new_mime
+                    model_override = new_model_override
                     orch.mesh.touch(spoke.spoke_id, state="listening")
                     await websocket.send_json({"type": "state", "state": "listening"})
                     await orch.mesh.broadcast({"type": "core_state", "state": "listening", "source": spoke.spoke_id})
@@ -571,7 +889,7 @@ async def ws_audio_channel(
                         pcm_buffer.clear()
                         orch.mesh.touch(spoke.spoke_id, state="idle")
                         await websocket.send_json({"type": "state", "state": "idle"})
-                        await websocket.send_json({"type": "error", "detail": str(exc)})
+                        await websocket.send_json({"type": "error", "detail": type(exc).__name__})
     except WebSocketDisconnect:
         pass
     finally:
@@ -583,7 +901,7 @@ async def ws_audio_channel(
 @app.websocket("/ws/telemetry")
 async def ws_telemetry_channel(
     websocket: WebSocket,
-    name: str = Query(default="HOLODECK COMMAND"),
+    name: str = Query(default="HOLODECK COMMAND", max_length=128),
     token: Optional[str] = Query(default=None),
 ):
     if not verify_ws_token(query_token=token, authorization=websocket.headers.get("authorization")):
@@ -595,27 +913,32 @@ async def ws_telemetry_channel(
     spoke = await orch.mesh.register(
         websocket=websocket,
         platform="web-hud",
-        name=name,
+        name=_sanitize_label(name, "HOLODECK COMMAND"),
         role="command-hud",
         capabilities=["audio", "vision", "tts", "constellation", "alerts"],
     )
 
     async def heartbeat_loop():
-        while True:
-            snap = orch.telemetry.snapshot(
-                active_model=orch.brain.model,
-                memory_engine=orch.memory.engine_name,
-                spoke_count=len(orch.mesh.list_spokes()),
-            )
-            await websocket.send_json({"type": "telemetry", "data": snap, "spokes": orch.mesh.list_spokes()})
-            await asyncio.sleep(2.0)
+        try:
+            while True:
+                snap = orch.telemetry.snapshot(
+                    active_model=orch.brain.model,
+                    memory_engine=orch.memory.engine_name,
+                    spoke_count=len(orch.mesh.list_spokes()),
+                )
+                await websocket.send_json({"type": "telemetry", "data": snap, "spokes": orch.mesh.list_spokes()})
+                await asyncio.sleep(2.0)
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            return
 
     hb_task = asyncio.create_task(heartbeat_loop())
     try:
         while True:
             msg = await websocket.receive_json()
             orch.mesh.touch(spoke.spoke_id)
-            if msg.get("action") == "ping":
+            if isinstance(msg, dict) and msg.get("action") == "ping":
                 await websocket.send_json({"type": "pong", "ts": msg.get("ts")})
     except WebSocketDisconnect:
         pass
@@ -628,14 +951,14 @@ async def ws_telemetry_channel(
         await orch.mesh.unregister(spoke.spoke_id)
 
 
-# ─── WebSocket 3: Gemini Live Streaming Transcription Bridge ──────────────────
+# ─── WebSocket 3: Live Streaming Transcription Bridge (provider-agnostic) ─────
 
 @app.websocket("/ws/live")
 async def ws_live_transcribe(
     websocket: WebSocket,
     token: Optional[str] = Query(default=None),
 ):
-    """Sub-second streaming speech-to-text relay using Gemini 3.5 Transcribe Live (v1beta)."""
+    """Sub-second streaming speech-to-text relay via the configured live-capable provider."""
     if not verify_ws_token(query_token=token, authorization=websocket.headers.get("authorization")):
         await websocket.close(code=1008, reason="Unauthorized")
         return
@@ -645,42 +968,35 @@ async def ws_live_transcribe(
     live_model = orch.brain.live_transcribe_model
 
     try:
-        config = genai_types.LiveConnectConfig(
-            response_modalities=["TEXT"],
-            input_audio_transcription=genai_types.AudioTranscriptionConfig(),
-        )
-        async with orch.brain.beta_client.aio.live.connect(model=live_model, config=config) as session:
-            await websocket.send_json({"type": "live_ready", "model": live_model})
+        async with orch.brain.live_session(model=live_model) as session:
+            await websocket.send_json({"type": "live_ready", "model": getattr(session, "model", live_model)})
 
-            async def receive_from_gemini():
-                while True:
-                    async for response in session.receive():
-                        sc = getattr(response, "server_content", None)
-                        if not sc:
-                            continue
-                        interim = getattr(sc, "interim_input_transcription", None)
-                        if interim and getattr(interim, "text", None):
-                            await websocket.send_json({"type": "interim", "text": interim.text})
-                        final_t = getattr(sc, "input_transcription", None)
-                        if final_t and getattr(final_t, "text", None):
-                            await websocket.send_json({"type": "final", "text": final_t.text})
-                        if getattr(sc, "model_turn", None):
-                            for part in sc.model_turn.parts:
-                                if getattr(part, "text", None):
-                                    await websocket.send_json({"type": "model_text", "text": part.text})
+            async def receive_from_provider():
+                try:
+                    async for event in session.events():
+                        if isinstance(event, dict) and event.get("type"):
+                            await websocket.send_json(event)
+                except (WebSocketDisconnect, asyncio.CancelledError):
+                    return
+                except Exception as exc:
+                    with contextlib.suppress(Exception):
+                        await websocket.send_json({"type": "live_error", "detail": type(exc).__name__})
 
-            recv_task = asyncio.create_task(receive_from_gemini())
+            recv_task = asyncio.create_task(receive_from_provider())
             try:
                 while True:
                     pkt = await websocket.receive()
+                    if pkt.get("type") == "websocket.disconnect":
+                        break
                     if "bytes" in pkt and pkt["bytes"] is not None:
-                        await session.send_realtime_input(
-                            audio=genai_types.Blob(data=pkt["bytes"], mime_type="audio/pcm;rate=16000")
-                        )
+                        await session.send_audio(pkt["bytes"])
                     elif "text" in pkt and pkt["text"] is not None:
-                        data = json.loads(pkt["text"])
+                        data = _parse_ws_control(pkt["text"])
+                        if data is None:
+                            await websocket.send_json({"type": "live_error", "detail": "Malformed control frame"})
+                            continue
                         if data.get("action") == "end_turn":
-                            await session.send_realtime_input(audio_stream_end=True)
+                            await session.end_turn()
                         elif data.get("action") == "close":
                             break
             finally:
@@ -691,7 +1007,7 @@ async def ws_live_transcribe(
         pass
     except Exception as exc:
         with contextlib.suppress(Exception):
-            await websocket.send_json({"type": "live_error", "detail": str(exc)})
+            await websocket.send_json({"type": "live_error", "detail": type(exc).__name__})
 
 
 if __name__ == "__main__":
@@ -699,6 +1015,6 @@ if __name__ == "__main__":
 
     uvicorn.run(
         "main:app",
-        host=os.environ.get("HUB_HOST", "0.0.0.0"),
+        host=os.environ.get("HUB_HOST", "127.0.0.1"),
         port=int(os.environ.get("HUB_PORT", 8000)),
     )

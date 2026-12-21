@@ -1,14 +1,30 @@
-import base64
+"""N.O.V.A. Neural Audio Brain — provider-agnostic inference facade.
+
+This module defines the shared Pydantic decode/vision schemas and the system
+prompts, and delegates every model call to :class:`ProviderRouter`.
+It intentionally does NOT import ``google-genai`` (or any vendor SDK): the only
+SDK-specific code lives in ``core/providers/gemini_provider.py`` and
+``core/providers/deepseek_provider.py``.
+"""
+
 import io
-import json
 import os
-import re
 import wave
+from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator, Literal, Optional
 
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, Field
+
+from .providers import (
+    DEEPSEEK_DEFAULT_MODEL,
+    GEMINI_DEFAULT_MODEL,
+    ProviderResponseError,
+    ProviderRouter,
+    ProviderUnavailableError,
+    deepseek_is_active,
+    deepseek_tier_models,
+    strip_json_fences,
+)
 
 
 AVAILABLE_MODELS = [
@@ -46,6 +62,38 @@ AVAILABLE_VOICES = [
     {"id": "Charon", "label": "CHARON", "tone": "Authoritative"},
     {"id": "Zephyr", "label": "ZEPHYR", "tone": "Light & Natural"},
 ]
+
+ALLOWED_VOICE_IDS: frozenset[str] = frozenset(v["id"] for v in AVAILABLE_VOICES)
+
+
+def deepseek_model_catalog(force: bool = False) -> list[dict[str, str]]:
+    """Model catalog entries for DeepSeek models exposed via the active router env."""
+    if not force and not deepseek_is_active():
+        return []
+    tiers = deepseek_tier_models()
+    tier_labels = {
+        "fast": "ULTRA-FAST // DEEPSEEK",
+        "balanced": "BALANCED // DEEPSEEK",
+        "tactical": "TACTICAL // DEEPSEEK",
+        "max": "MAX REASONING // DEEPSEEK",
+    }
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for tier in ("fast", "balanced", "tactical", "max"):
+        model_id = tiers[tier]
+        if model_id in seen:
+            continue
+        seen.add(model_id)
+        entries.append(
+            {
+                "id": model_id,
+                "label": model_id.upper(),
+                "tier": tier_labels[tier],
+                "description": "DeepSeek Flash 1214 model via OpenCode / OpenAI-compatible endpoint.",
+                "provider": "deepseek",
+            }
+        )
+    return entries
 
 
 class ExtractedEntity(BaseModel):
@@ -212,77 +260,43 @@ def detect_image_mime(raw_bytes: bytes, mime_type: Optional[str] = None) -> str:
     return "image/jpeg"
 
 
-def _strip_json_fences(raw_text: str) -> str:
-    text = (raw_text or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-    return text.strip()
-
-
-def _extract_interaction_text(interaction: Any) -> str:
-    text = getattr(interaction, "output_text", None)
-    if text:
-        return text
-    outputs = getattr(interaction, "outputs", None) or []
-    parts: list[str] = []
-    for item in outputs:
-        t = getattr(item, "text", None)
-        if t:
-            parts.append(t)
-    if parts:
-        return "\n".join(parts)
-    steps = getattr(interaction, "steps", None) or []
-    for step in steps:
-        if getattr(step, "type", "") == "model_output":
-            for c in getattr(step, "content", None) or []:
-                t = getattr(c, "text", None)
-                if t:
-                    parts.append(t)
-    return "\n".join(parts)
-
-
-def _extract_interaction_audio(interaction: Any) -> tuple[bytes, str]:
-    out_audio = getattr(interaction, "output_audio", None)
-    if out_audio and getattr(out_audio, "data", None):
-        raw = out_audio.data
-        data = base64.b64decode(raw) if isinstance(raw, str) else bytes(raw)
-        mime = getattr(out_audio, "mime_type", None) or "audio/wav"
-        return data, mime
-
-    steps = getattr(interaction, "steps", None) or []
-    for step in steps:
-        if getattr(step, "type", "") == "model_output":
-            for c in getattr(step, "content", None) or []:
-                if getattr(c, "type", "") == "audio" and getattr(c, "data", None):
-                    raw = c.data
-                    data = base64.b64decode(raw) if isinstance(raw, str) else bytes(raw)
-                    mime = getattr(c, "mime_type", None) or "audio/wav"
-                    return data, mime
-
-    outputs = getattr(interaction, "outputs", None) or []
-    for item in outputs:
-        if getattr(item, "type", "") == "audio" and getattr(item, "data", None):
-            raw = item.data
-            data = base64.b64decode(raw) if isinstance(raw, str) else bytes(raw)
-            mime = getattr(item, "mime_type", None) or "audio/wav"
-            return data, mime
-
-    raise RuntimeError("No audio payload returned by TTS model")
+# Backward-compatible alias (previously a private helper in this module).
+_strip_json_fences = strip_json_fences
 
 
 class NeuralAudioBrain:
-    def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None):
-        key = api_key or os.environ.get("GEMINI_API_KEY")
-        if not key:
-            raise ValueError("GEMINI_API_KEY is missing in hub/.env")
-        self.api_key = key
-        self.model = model or os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-        self.tts_model = os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
-        self.live_transcribe_model = os.environ.get("GEMINI_LIVE_MODEL", "gemini-3.5-transcribe-live")
+    """Facade over the configured provider router (DeepSeek preferred when configured)."""
 
-        self.client = genai.Client(api_key=key)
-        self.beta_client = genai.Client(api_key=key, http_options={"api_version": "v1beta"})
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: Optional[str] = None,
+        router: Optional[ProviderRouter] = None,
+        tts_model: Optional[str] = None,
+        live_model: Optional[str] = None,
+    ):
+        self.router = router or ProviderRouter.from_env()
+
+        # Backward compatibility: legacy callers pass GEMINI API key explicitly.
+        if api_key is not None:
+            gemini = self.router.providers.get("gemini")
+            if gemini is not None and hasattr(gemini, "api_key"):
+                gemini.api_key = api_key
+                gemini._client = None
+                gemini._beta_client = None
+
+        gemini_provider = self.router.providers.get("gemini")
+        self.tts_model = (
+            tts_model
+            or getattr(gemini_provider, "tts_model", None)
+            or os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-lite-tts")
+        )
+        self.live_transcribe_model = (
+            live_model
+            or getattr(gemini_provider, "live_model", None)
+            or os.environ.get("GEMINI_LIVE_MODEL", "gemini-3.5-transcribe-live")
+        )
+        self.model = model or self.router.default_model()
 
         self.system_prompt = (
             "You are N.O.V.A. (Neural Omni-Sensory Virtual Architecture) v5.0, an ultra-responsive sci-fi accessibility Agent OS "
@@ -310,12 +324,33 @@ class NeuralAudioBrain:
             "Be concise, grounded in the provided episodic memory and active missions, and proactively suggest concrete next actions."
         )
 
+    # -- configuration / introspection ---------------------------------------
+
+    @property
+    def active_provider(self) -> Optional[str]:
+        route = self.router.route_for_model(self.model)
+        return route.provider if route is not None else self.router.default_provider_name()
+
+    def available_models(self) -> list[dict[str, str]]:
+        """Model catalog for the UI: DeepSeek first when it is the active default."""
+        deepseek_entries = deepseek_model_catalog(
+            force=(self.router.default_provider_name() == "deepseek")
+        )
+        gemini_entries = [dict(entry, provider="gemini") for entry in AVAILABLE_MODELS]
+        return deepseek_entries + gemini_entries if deepseek_entries else gemini_entries
+
+    def provider_status(self) -> dict[str, Any]:
+        return self.router.status(active_model=self.model)
+
     def set_model(self, model_id: str) -> str:
-        valid_ids = {m["id"] for m in AVAILABLE_MODELS}
-        if model_id not in valid_ids:
-            raise ValueError(f"Unsupported model '{model_id}'. Allowed: {sorted(valid_ids)}")
-        self.model = model_id
+        resolved = self.router.resolve_model(requested=model_id, default_model=self.model)
+        self.model = resolved
         return self.model
+
+    async def aclose(self) -> None:
+        await self.router.aclose()
+
+    # -- inference ------------------------------------------------------------
 
     async def infer_audio(
         self,
@@ -337,42 +372,20 @@ class NeuralAudioBrain:
         if memory_context:
             prompt += f"\n\nEpisodic Memory Context (use only to clarify ongoing references):\n{memory_context}"
 
-        # Primary: modern Interactions API; graceful fallback to generate_content for SDK compatibility
-        b64_audio = base64.b64encode(payload).decode("ascii")
-        schema_json = NeuralDecodeSchema.model_json_schema()
-
+        raw_text, model_used = await self.router.generate(
+            system=self.system_prompt,
+            prompt=prompt,
+            temperature=0.1,
+            response_schema=NeuralDecodeSchema,
+            audio=(payload, resolved_mime),
+            model_override=active_model,
+            capability="audio",
+        )
         try:
-            interaction = await self.client.aio.interactions.create(
-                model=active_model,
-                system_instruction=self.system_prompt,
-                input=[
-                    {"type": "audio", "data": b64_audio, "mime_type": resolved_mime},
-                    {"type": "text", "text": prompt},
-                ],
-                generation_config={"temperature": 0.1},
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": schema_json,
-                },
-            )
-            raw_json = _strip_json_fences(_extract_interaction_text(interaction))
-            return NeuralDecodeSchema.model_validate_json(raw_json), active_model
-        except Exception:
-            audio_part = types.Part.from_bytes(data=payload, mime_type=resolved_mime)
-            response = await self.client.aio.models.generate_content(
-                model=active_model,
-                contents=[audio_part, prompt],
-                config=types.GenerateContentConfig(
-                    system_instruction=self.system_prompt,
-                    temperature=0.1,
-                    response_mime_type="application/json",
-                    response_schema=NeuralDecodeSchema,
-                ),
-            )
-            if response.parsed is not None:
-                return response.parsed, active_model
-            return NeuralDecodeSchema.model_validate_json(_strip_json_fences(response.text)), active_model
+            decoded = NeuralDecodeSchema.model_validate_json(strip_json_fences(raw_text))
+        except Exception as exc:
+            raise ProviderResponseError(f"Invalid audio decode payload from {model_used}: {exc}") from exc
+        return decoded, model_used
 
     async def infer_vision(
         self,
@@ -391,41 +404,20 @@ class NeuralAudioBrain:
         if memory_context:
             prompt += f"\n\nRecent Episodic Context:\n{memory_context}"
 
-        b64_img = base64.b64encode(image_bytes).decode("ascii")
-        schema_json = VisionDecodeSchema.model_json_schema()
-
+        raw_text, model_used = await self.router.generate(
+            system=self.vision_system_prompt,
+            prompt=prompt,
+            temperature=0.15,
+            response_schema=VisionDecodeSchema,
+            image=(image_bytes, resolved_mime),
+            model_override=active_model,
+            capability="vision",
+        )
         try:
-            interaction = await self.client.aio.interactions.create(
-                model=active_model,
-                system_instruction=self.vision_system_prompt,
-                input=[
-                    {"type": "image", "data": b64_img, "mime_type": resolved_mime},
-                    {"type": "text", "text": prompt},
-                ],
-                generation_config={"temperature": 0.15},
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": schema_json,
-                },
-            )
-            raw_json = _strip_json_fences(_extract_interaction_text(interaction))
-            return VisionDecodeSchema.model_validate_json(raw_json), active_model
-        except Exception:
-            img_part = types.Part.from_bytes(data=image_bytes, mime_type=resolved_mime)
-            response = await self.client.aio.models.generate_content(
-                model=active_model,
-                contents=[img_part, prompt],
-                config=types.GenerateContentConfig(
-                    system_instruction=self.vision_system_prompt,
-                    temperature=0.15,
-                    response_mime_type="application/json",
-                    response_schema=VisionDecodeSchema,
-                ),
-            )
-            if response.parsed is not None:
-                return response.parsed, active_model
-            return VisionDecodeSchema.model_validate_json(_strip_json_fences(response.text)), active_model
+            decoded = VisionDecodeSchema.model_validate_json(strip_json_fences(raw_text))
+        except Exception as exc:
+            raise ProviderResponseError(f"Invalid vision payload from {model_used}: {exc}") from exc
+        return decoded, model_used
 
     async def stream_plain_decode(
         self,
@@ -437,19 +429,15 @@ class NeuralAudioBrain:
     ) -> AsyncGenerator[str, None]:
         payload, resolved_mime = encapsulate_audio(audio_bytes, mime_type, sample_rate, channels)
         active_model = model_override or self.model
-        audio_part = types.Part.from_bytes(data=payload, mime_type=resolved_mime)
-
-        stream = await self.client.aio.models.generate_content_stream(
-            model=active_model,
-            contents=[audio_part, "Transcribe in Roman Urdu (Latin script only) with crisp bullet summary."],
-            config=types.GenerateContentConfig(
-                system_instruction=self.system_prompt,
-                temperature=0.1,
-            ),
-        )
-        async for chunk in stream:
-            if chunk.text:
-                yield chunk.text
+        async for chunk in self.router.stream(
+            system=self.system_prompt,
+            prompt="Transcribe in Roman Urdu (Latin script only) with crisp bullet summary.",
+            temperature=0.1,
+            model_override=active_model,
+            capability="audio",
+            audio=(payload, resolved_mime),
+        ):
+            yield chunk
 
     async def stream_agent_chat(
         self,
@@ -473,37 +461,14 @@ class NeuralAudioBrain:
 
         full_prompt = "\n\n".join(context_blocks + [f"USER COMMAND / QUERY:\n{message}"])
 
-        try:
-            stream = await self.client.aio.interactions.create(
-                model=active_model,
-                system_instruction=self.chat_system_prompt,
-                input=full_prompt,
-                generation_config={"temperature": 0.35},
-                stream=True,
-            )
-            yielded = False
-            async for event in stream:
-                if getattr(event, "event_type", "") == "step.delta":
-                    delta = getattr(event, "delta", None)
-                    if delta and getattr(delta, "type", "") == "text" and getattr(delta, "text", None):
-                        yielded = True
-                        yield delta.text
-            if yielded:
-                return
-        except Exception:
-            pass
-
-        stream = await self.client.aio.models.generate_content_stream(
-            model=active_model,
-            contents=full_prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=self.chat_system_prompt,
-                temperature=0.35,
-            ),
-        )
-        async for chunk in stream:
-            if chunk.text:
-                yield chunk.text
+        async for token in self.router.stream(
+            system=self.chat_system_prompt,
+            prompt=full_prompt,
+            temperature=0.35,
+            model_override=active_model,
+            capability="chat",
+        ):
+            yield token
 
     async def synthesize_speech(
         self,
@@ -511,44 +476,31 @@ class NeuralAudioBrain:
         voice: str = "Kore",
         style: str = "clear, natural, and warm",
     ) -> tuple[bytes, str, str]:
-        """Generates expressive speech via Gemini 3.8 TTS (v1beta Interactions API)."""
-        clean_text = text.strip()
-        if not clean_text:
-            raise ValueError("Cannot synthesize empty text")
+        """Generates expressive speech via the configured TTS-capable provider (Gemini)."""
+        return await self.router.synthesize_speech(text=text, voice=voice, style=style)
 
-        tts_models_to_try = [self.tts_model, "gemini-3.8-flash-tts"]
-        last_err: Optional[Exception] = None
+    @asynccontextmanager
+    async def live_session(self, model: Optional[str] = None):
+        """Opens a live transcription session on the configured live-capable provider."""
+        async with self.router.live_session(model=model) as session:
+            yield session
 
-        for tts_model in dict.fromkeys(tts_models_to_try):
-            try:
-                interaction = await self.beta_client.aio.interactions.create(
-                    model=tts_model,
-                    input=[
-                        {
-                            "type": "user_input",
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": clean_text,
-                                    "annotations": [
-                                        {
-                                            "type": "speech_metadata",
-                                            "style": style,
-                                        }
-                                    ],
-                                }
-                            ],
-                        }
-                    ],
-                    response_format={"type": "audio"},
-                    generation_config={
-                        "speech_config": [{"voice": voice}],
-                    },
-                )
-                audio_bytes, mime = _extract_interaction_audio(interaction)
-                return audio_bytes, mime, tts_model
-            except Exception as exc:
-                last_err = exc
-                continue
 
-        raise RuntimeError(f"Gemini TTS synthesis failed: {last_err}")
+__all__ = [
+    "AVAILABLE_MODELS",
+    "AVAILABLE_VOICES",
+    "ALLOWED_VOICE_IDS",
+    "ActionItem",
+    "ExtractedEntity",
+    "NeuralAudioBrain",
+    "NeuralDecodeSchema",
+    "ProviderResponseError",
+    "ProviderUnavailableError",
+    "SpeakerProfile",
+    "VisionDecodeSchema",
+    "DEEPSEEK_DEFAULT_MODEL",
+    "GEMINI_DEFAULT_MODEL",
+    "deepseek_model_catalog",
+    "detect_image_mime",
+    "encapsulate_audio",
+]

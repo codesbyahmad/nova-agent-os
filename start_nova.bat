@@ -1,12 +1,16 @@
 @echo off
-title N.O.V.A. Agent OS v5.0 — Hyperion Neural Hub
-cd /d "%~dp0hub"
-echo.
-echo   ====================================================
-echo    N.O.V.A. AGENT OS v5.0 // HYPERION NEURAL HUB
-echo    Holodeck HUD: http://127.0.0.1:8000
-echo   ====================================================
-echo.
-start "" "http://127.0.0.1:8000"
-python -m uvicorn main:app --host 0.0.0.0 --port 8000
-pause
+setlocal
+title N.O.V.A. Agent OS v5.0 - Hyperion Launcher
+set "ROOT=%~dp0"
+set "PY=%ROOT%hub\venv\Scripts\python.exe"
+if not exist "%PY%" set "PY=C:\Users\Dell\nova_agent_os\hub\venv\Scripts\python.exe"
+if not exist "%PY%" set "PY=python"
+
+"%PY%" "%ROOT%scripts\nova_launcher.py" start %*
+set "RC=%ERRORLEVEL%"
+if not "%RC%"=="0" (
+  echo.
+  echo N.O.V.A. launcher exited with code %RC%.
+  pause
+)
+endlocal & exit /b %RC%

@@ -3,11 +3,36 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
   <title>N.O.V.A. AGENT OS v5.0 — HYPERION COMMAND DECK</title>
+  <!-- Critical dark/overflow lock: prevents an unstyled white canvas or page
+       scrollbar from ever flashing before the external stylesheet loads, and
+       keeps the browser Command Deck safe inside compact WebView hosts. -->
+  <style id="nova-critical-css">
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      background: #02060f !important;
+      color: #e8f4ff;
+      overflow: hidden !important;
+    }
+    #app, #root, .hud, .command-deck {
+      margin: 0 !important;
+      padding: 0 !important;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      background: transparent !important;
+      overflow: hidden !important;
+    }
+  </style>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Orbitron:wght@500;600;700;800&family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css" onerror="this.onerror=null;this.href='styles.css';" />
 </head>
 <body data-state="idle">
   <!-- Accessibility Visual Strobe Border (triggers on sirens/alarms/urgency >= 75) -->
@@ -52,12 +77,17 @@
         </div>
         <div class="tele-pill">
           <span class="tele-label">NEURAL MODEL</span>
-          <select id="model-selector" class="hud-select" title="Switch active Gemini neural engine">
+          <select id="model-selector" class="hud-select" title="Switch active neural model (DeepSeek or Gemini)">
+            <option value="deepseek-v4.1-flash-free">DEEPSEEK V4.1 FLASH (ULTRA-FAST)</option>
             <option value="gemini-3.5-flash-lite">FLASH-LITE 3.5 (ULTRA-FAST)</option>
             <option value="gemini-4-hydrogen">GEMINI 4 HYDROGEN</option>
             <option value="gemini-4-neon">GEMINI 4 NEON (TACTICAL)</option>
             <option value="gemini-4-carbon">GEMINI 4 CARBON (MAX)</option>
           </select>
+        </div>
+        <div class="tele-pill provider-pill">
+          <span class="tele-label">PROVIDER</span>
+          <span id="provider-badge" class="tele-val mono provider-badge">--</span>
         </div>
         <div class="tele-pill">
           <span class="tele-label">LATENCY</span>
@@ -74,16 +104,22 @@
       </div>
 
       <div class="top-controls">
-        <button id="btn-large-text" class="icon-toggle" title="Toggle Large Accessibility Captions">
+        <button id="btn-rail-toggle" class="icon-toggle rail-toggle" title="Toggle tactical missions & live event rail" aria-label="Toggle missions and event rail">
+          <span>MISSIONS</span>
+        </button>
+        <button id="btn-token" class="icon-toggle token-toggle" title="Set or clear NOVA_ACCESS_TOKEN for this browser" aria-label="Authentication token settings">
+          <span id="token-btn-label">AUTH</span>
+        </button>
+        <button id="btn-large-text" class="icon-toggle" title="Toggle Large Accessibility Captions" aria-label="Toggle large accessibility captions">
           <span>Aa+</span>
         </button>
-        <button id="btn-strobe-toggle" class="icon-toggle active" title="Toggle Visual Hazard Strobe">
+        <button id="btn-strobe-toggle" class="icon-toggle active" title="Toggle Visual Hazard Strobe" aria-label="Toggle visual hazard strobe" aria-pressed="true">
           <span>STROBE</span>
         </button>
-        <button id="btn-sfx-toggle" class="icon-toggle active" title="Toggle Tactical UI Sound Chimes">
+        <button id="btn-sfx-toggle" class="icon-toggle active" title="Toggle Tactical UI Sound Chimes" aria-label="Toggle tactical UI sound chimes" aria-pressed="true">
           <span>SFX</span>
         </button>
-        <div id="conn-indicator" class="conn-badge connecting">
+        <div id="conn-indicator" class="conn-badge connecting" role="status" aria-live="polite">
           <span class="conn-dot"></span>
           <span id="conn-text">LINKING</span>
         </div>
@@ -118,6 +154,11 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M10 6.5h4M17.5 10v4M14 17.5h-4M6.5 14v-4"/></svg>
           <span>MESH</span>
           <kbd>5</kbd>
+        </button>
+        <button class="nav-btn" data-view="learning" title="Adaptive Learning, Provider Routing & Privacy [6]">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3 2 8l10 5 10-5-10-5Z"/><path d="M6 10.5V16c0 1.7 2.7 3 6 3s6-1.3 6-3v-5.5"/><path d="M22 8v6"/></svg>
+          <span>ADAPT</span>
+          <kbd>6</kbd>
         </button>
 
         <div class="nav-spacer"></div>
@@ -334,7 +375,7 @@
                 <span class="panel-title">NEURAL MEMORY CONSTELLATION</span>
                 <div class="head-actions">
                   <button id="btn-refresh-graph" class="btn-mini">SYNC GRAPH</button>
-                  <a href="/api/memory/export" class="btn-mini" download>EXPORT VAULT</a>
+                  <button id="btn-export-vault" class="btn-mini" title="Download a local JSON export of episodic memories and missions">EXPORT VAULT</button>
                 </div>
               </div>
               <div class="constellation-stage">
@@ -466,10 +507,92 @@
           </div>
         </section>
 
+        <!-- VIEW 6: ADAPTIVE LEARNING, PROVIDER ROUTING & PRIVACY -->
+        <section id="view-learning" class="deck-view">
+          <div class="learning-grid">
+            <div class="panel learning-panel">
+              <div class="panel-head">
+                <span class="panel-title">ADAPTIVE LEARNING // PERSONAL LEXICON</span>
+                <div class="head-actions">
+                  <span id="learning-feedback-badge" class="pill-tag mono">FEEDBACK 0/0</span>
+                  <button id="btn-refresh-learning" class="btn-mini" type="button">SYNC</button>
+                </div>
+              </div>
+
+              <form id="correction-form" class="correction-form">
+                <div class="field-col">
+                  <label class="micro-label" for="correction-wrong">HEARD / INCORRECT TERM</label>
+                  <input id="correction-wrong" type="text" maxlength="120" placeholder="e.g. hyperian" autocomplete="off" />
+                </div>
+                <div class="field-col">
+                  <label class="micro-label" for="correction-correct">PREFERRED TERM</label>
+                  <input id="correction-correct" type="text" maxlength="120" placeholder="e.g. Hyperion" autocomplete="off" />
+                </div>
+                <button id="btn-save-correction" type="submit" class="btn-primary-sm">SAVE CORRECTION</button>
+              </form>
+
+              <div class="feedback-row">
+                <span class="micro-label" style="margin:0;">ALERT FEEDBACK</span>
+                <button id="btn-feedback-useful" class="btn-tactical" type="button" title="Mark the latest hazard alert as useful">USEFUL</button>
+                <button id="btn-feedback-dismissed" class="btn-tactical" type="button" title="Mark the latest hazard alert as dismissed">DISMISSED</button>
+                <span id="learning-feedback-counts" class="muted mono">USEFUL 0 • DISMISSED 0</span>
+              </div>
+
+              <div class="learning-lists">
+                <div class="intel-box">
+                  <div class="micro-label">LEARNED CORRECTIONS</div>
+                  <div id="corrections-list" class="lexicon-list">
+                    <div class="muted">No corrections taught yet.</div>
+                  </div>
+                </div>
+                <div class="intel-box">
+                  <div class="micro-label">ALERT PRIORITY SCORES</div>
+                  <div id="alert-priority-list" class="lexicon-list">
+                    <div class="muted">No alert feedback recorded yet.</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="learning-side">
+              <div class="panel provider-panel">
+                <div class="panel-head">
+                  <span class="panel-title">PROVIDER ROUTING &amp; MODEL TIERS</span>
+                  <span id="provider-status-dot" class="pill-tag mono">AUTO</span>
+                </div>
+                <div id="provider-summary" class="provider-summary mono">Resolving neural routes...</div>
+                <div id="tier-route-list" class="tier-route-list"></div>
+              </div>
+
+              <div class="panel compliance-panel">
+                <div class="panel-head">
+                  <span class="panel-title">PRIVACY &amp; COMPLIANCE</span>
+                  <span id="compliance-auth-badge" class="pill-tag mono">LOCAL ONLY</span>
+                </div>
+                <p class="compliance-copy">Permanently wipe episodic memory, missions, learned corrections and persisted state files from this machine. This cannot be undone.</p>
+                <div class="purge-controls">
+                  <button id="btn-purge-arm" class="btn-tactical btn-warn" type="button">ARM PRIVACY PURGE</button>
+                  <div id="purge-confirm-row" class="purge-confirm-row hidden">
+                    <span class="mono purge-warn-text">CONFIRM PERMANENT DELETION?</span>
+                    <button id="btn-purge-confirm" class="btn-tactical purge-confirm-btn" type="button">YES, PURGE EVERYTHING</button>
+                    <button id="btn-purge-cancel" class="btn-mini" type="button">CANCEL</button>
+                  </div>
+                </div>
+                <div class="micro-label" style="margin-top:10px;">VAULT SUMMARY</div>
+                <div id="compliance-stats" class="compliance-stats mono">--</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
       </main>
 
       <!-- RIGHT TACTICAL INTEL SIDEBAR (MISSIONS + LIVE FEED) -->
-      <aside class="right-rail">
+      <aside class="right-rail" aria-label="Missions and live event stream">
+        <div class="rail-mobile-head">
+          <span class="micro-label" style="margin:0;">TACTICAL RAIL</span>
+          <button id="btn-rail-close" class="btn-mini" type="button">CLOSE</button>
+        </div>
         <div class="panel missions-panel">
           <div class="panel-head">
             <span class="panel-title">TACTICAL MISSIONS</span>
@@ -499,10 +622,30 @@
     </div>
   </div>
 
-  <!-- Toast Notification -->
-  <div id="hud-toast" class="hud-toast hidden"></div>
+  <!-- Access Token Modal (NOVA_ACCESS_TOKEN browser plumbing) -->
+  <div id="auth-modal" class="auth-modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+    <div class="auth-card">
+      <div class="auth-head">
+        <span id="auth-modal-title" class="auth-title">◈ NEURAL LINK AUTHENTICATION</span>
+        <button id="btn-auth-close" class="btn-mini" type="button" aria-label="Close authentication dialog">✕</button>
+      </div>
+      <p class="auth-copy">This Hub is protected by <code>NOVA_ACCESS_TOKEN</code>. Paste the token once — it is stored only in this browser's local storage and attached as a Bearer header and WebSocket token.</p>
+      <form id="auth-form" class="auth-form">
+        <label class="micro-label" for="auth-token-input">ACCESS TOKEN</label>
+        <input id="auth-token-input" type="password" autocomplete="off" spellcheck="false" placeholder="Paste NOVA_ACCESS_TOKEN..." />
+        <div id="auth-error" class="auth-error hidden" role="alert"></div>
+        <div class="auth-actions">
+          <button id="btn-auth-save" type="submit" class="btn-primary-sm">UNLOCK COMMAND DECK</button>
+          <button id="btn-auth-clear" type="button" class="btn-mini">CLEAR STORED TOKEN</button>
+        </div>
+      </form>
+    </div>
+  </div>
 
-  <script src="/static/core_canvas.js"></script>
-  <script src="/static/app.js"></script>
+  <!-- Toast Notification -->
+  <div id="hud-toast" class="hud-toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/core_canvas.js" onerror="var s=document.createElement('script');s.async=false;s.src='core_canvas.js';document.body.appendChild(s);"></script>
+  <script src="/static/app.js" onerror="var s=document.createElement('script');s.async=false;s.src='app.js';document.body.appendChild(s);"></script>
 </body>
 </html>

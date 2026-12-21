@@ -8,11 +8,11 @@ Windows OS device commands with confirmation awareness for high-impact actions.
 import argparse
 import asyncio
 import contextlib
-import ctypes
 import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 from typing import Optional
 
 import websockets
@@ -22,80 +22,24 @@ try:
 except Exception:
     sd = None
 
+# Centralized command choke point (allowlist + confirmation + Win32 backend).
+# Adding hub/ to sys.path keeps the standalone spoke runnable from any CWD while
+# sharing the exact same policy implementation as the Hub and HUD.
+_HUB_DIR = Path(__file__).resolve().parent.parent / "hub"
+if str(_HUB_DIR) not in sys.path:
+    sys.path.insert(0, str(_HUB_DIR))
 
-# Win32 Virtual Key codes for native hardware control
-VK_VOLUME_MUTE = 0xAD
-VK_VOLUME_DOWN = 0xAE
-VK_VOLUME_UP = 0xAF
-VK_MEDIA_PLAY_PAUSE = 0xB3
-VK_LWIN = 0x5B
-VK_D = 0x44
-KEYEVENTF_KEYUP = 0x0002
-
-ALLOWED_COMMANDS = frozenset(
-    {
-        "none",
-        "volume_up",
-        "volume_down",
-        "mute",
-        "go_home",
-        "flash_alert",
-        "open_settings",
-        "lock_screen",
-        "take_note",
-        "play_pause",
-    }
+from core.command_executor import (  # noqa: E402
+    ALLOWED_DEVICE_COMMANDS as ALLOWED_COMMANDS,
+    HIGH_IMPACT_COMMANDS,
+    execute_device_command,
 )
-HIGH_IMPACT_COMMANDS = frozenset({"lock_screen", "go_home", "flash_alert"})
 
 
-def _tap_vk(vk_code: int, repeat: int = 1) -> None:
-    if sys.platform != "win32":
-        return
-    user32 = ctypes.windll.user32
-    for _ in range(repeat):
-        user32.keybd_event(vk_code, 0, 0, 0)
-        user32.keybd_event(vk_code, 0, KEYEVENTF_KEYUP, 0)
-
-
-def execute_windows_command(command: str, *, confirmed: bool = False) -> str:
-    cmd = (command or "none").strip().lower()
-    if cmd not in ALLOWED_COMMANDS:
-        return f"Blocked non-allowlisted command '{cmd}'"
-    if cmd == "none":
-        return "No-op"
-    if cmd in HIGH_IMPACT_COMMANDS and not confirmed:
-        return f"Held high-impact command '{cmd}' (requires explicit confirmation)"
-
-    if sys.platform != "win32":
-        return f"Ignored '{cmd}' (non-Windows host)"
-
-    if cmd == "volume_up":
-        _tap_vk(VK_VOLUME_UP, repeat=4)
-        return "System volume increased (+8%)"
-    if cmd == "volume_down":
-        _tap_vk(VK_VOLUME_DOWN, repeat=4)
-        return "System volume decreased (-8%)"
-    if cmd == "mute":
-        _tap_vk(VK_VOLUME_MUTE, repeat=1)
-        return "System audio mute toggled"
-    if cmd == "play_pause":
-        _tap_vk(VK_MEDIA_PLAY_PAUSE, repeat=1)
-        return "Media play/pause toggled"
-    if cmd == "go_home":
-        user32 = ctypes.windll.user32
-        user32.keybd_event(VK_LWIN, 0, 0, 0)
-        user32.keybd_event(VK_D, 0, 0, 0)
-        user32.keybd_event(VK_D, 0, KEYEVENTF_KEYUP, 0)
-        user32.keybd_event(VK_LWIN, 0, KEYEVENTF_KEYUP, 0)
-        return "Minimized to Windows Desktop (Win+D)"
-    if cmd == "lock_screen":
-        ctypes.windll.user32.LockWorkStation()
-        return "Workstation locked"
-    if cmd == "flash_alert":
-        print("\a[ALERT] VISUAL / AUDIO ALERT TRIGGERED BY HUB!")
-        return "Visual/bell alert triggered"
-    return f"Command acknowledged: {cmd}"
+def execute_windows_command(command: str, *, confirmed: bool = False, args: Optional[dict] = None) -> str:
+    """Backward-compatible wrapper around the centralized command executor."""
+    result = execute_device_command(command, confirmed=confirmed, args=args)
+    return result.detail
 
 
 def copy_to_clipboard(text: str) -> None:
@@ -119,9 +63,15 @@ async def _run_session(url: str, name: str, enable_mic: bool, auto_confirm_hub: 
                 mtype = msg.get("type")
                 if mtype == "spoke_command":
                     cmd = msg.get("command", "none")
-                    # Commands arriving via spoke_command have already cleared Hub policy gating.
-                    outcome = execute_windows_command(cmd, confirmed=auto_confirm_hub)
-                    print(f"[OS EXEC] {cmd.upper()} -> {outcome}")
+                    args = msg.get("args") if isinstance(msg.get("args"), dict) else {}
+                    # High-impact commands are only unlocked when the Hub marked
+                    # the packet as confirmed AND local policy allows hub-confirmed
+                    # execution (--block-high-impact disables that).
+                    hub_confirmed = msg.get("confirmed") is True
+                    outcome = execute_windows_command(
+                        cmd, confirmed=bool(hub_confirmed and auto_confirm_hub), args=args
+                    )
+                    print(f"[OS EXEC] {str(cmd).upper()} -> {outcome}")
                 elif mtype == "command_confirmation_request":
                     cmd = msg.get("command", "unknown")
                     print(f"[POLICY HOLD] High-impact command '{cmd.upper()}' requires operator confirmation in HUD.")
@@ -138,7 +88,8 @@ async def _run_session(url: str, name: str, enable_mic: bool, auto_confirm_hub: 
                     for b in msg.get("aasan_khulasa", []):
                         print(f"  - {b}")
                     if msg.get("command_confirmation_required"):
-                        print(f"[POLICY HOLD] Gated command '{msg.get('spoke_command')}' awaits HUD confirmation.")
+                        pending = msg.get("pending_command") or "unknown"
+                        print(f"[POLICY HOLD] Gated command '{pending}' awaits HUD confirmation.")
                     print("=================================================\n")
                 elif mtype == "error":
                     print(f"[HUB ERROR] {msg.get('detail')}")

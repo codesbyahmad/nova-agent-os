@@ -323,6 +323,24 @@ class EpisodicMemoryStore:
     async def delete_episode(self, episode_id: str) -> bool:
         return await asyncio.to_thread(self._delete_sync, episode_id)
 
+    def _purge_all_sync(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM episodes")
+            conn.commit()
+            deleted = int(cur.rowcount or 0)
+        if self._chroma_collection is not None:
+            try:
+                existing = self._chroma_collection.get()
+                ids = existing.get("ids") or []
+                if ids:
+                    self._chroma_collection.delete(ids=ids)
+            except Exception:
+                pass
+        return deleted
+
+    async def purge_all(self) -> int:
+        return await asyncio.to_thread(self._purge_all_sync)
+
     def _stats_sync(self) -> dict[str, Any]:
         with self._connect() as conn:
             total = conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]

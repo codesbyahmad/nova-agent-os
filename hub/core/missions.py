@@ -125,3 +125,12 @@ class MissionQueueStore:
 
     async def delete_mission(self, mission_id: str) -> bool:
         return await asyncio.to_thread(self._delete_sync, mission_id)
+
+    def _purge_all_sync(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM missions")
+            conn.commit()
+            return int(cur.rowcount or 0)
+
+    async def purge_all(self) -> int:
+        return await asyncio.to_thread(self._purge_all_sync)

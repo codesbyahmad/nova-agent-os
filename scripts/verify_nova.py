@@ -48,6 +48,12 @@ from core.policy import (  # noqa: E402
     verify_access_token,
     verify_ws_token,
 )
+from core.providers.router import (  # noqa: E402
+    DEEPSEEK_DEFAULT_MODEL,
+    ProviderRouter,
+    deepseek_env_configured,
+    preferred_provider_name,
+)
 
 
 def test_policy_guardrails() -> None:
@@ -82,14 +88,25 @@ def test_policy_guardrails() -> None:
     blocked = evaluate_device_command("format_disk", confirmed=True)
     assert not blocked.allowed and not blocked.approved and blocked.reason == "command_not_allowlisted"
 
-    # 3. Latency / cost-tier routing
-    assert resolve_model() == DEFAULT_MODEL
-    assert resolve_model(tier="fast") == "gemini-3.5-flash-lite"
-    assert resolve_model(tier="balanced") == "gemini-4-hydrogen"
-    assert resolve_model(tier="tactical") == "gemini-4-neon"
-    assert resolve_model(tier="max") == "gemini-4-carbon"
-    assert resolve_model(requested="balanced") == "gemini-4-hydrogen"
+    # 3. Latency / cost-tier routing (provider-aware: DeepSeek default when configured)
+    router = ProviderRouter({}, preferred_provider=preferred_provider_name())
     assert get_model_tier("gemini-4-hydrogen") == "balanced"
+    if router.default_provider_name() == "deepseek":
+        assert deepseek_env_configured()
+        assert resolve_model() == router.route_for_tier("fast", provider="deepseek").model
+        assert resolve_model(tier="fast") == router.route_for_tier("fast", provider="deepseek").model
+        assert resolve_model(requested="balanced") == router.route_for_tier("balanced", provider="deepseek").model
+        assert get_model_tier(resolve_model()) in {"fast", "balanced", "tactical", "max"}
+        # Explicit Gemini models remain selectable even when DeepSeek is the default.
+        assert resolve_model(requested="gemini-4-hydrogen") == "gemini-4-hydrogen"
+        assert resolve_model(requested="gemini-3.5-flash-lite") == "gemini-3.5-flash-lite"
+    else:
+        assert resolve_model() == DEFAULT_MODEL
+        assert resolve_model(tier="fast") == "gemini-3.5-flash-lite"
+        assert resolve_model(tier="balanced") == "gemini-4-hydrogen"
+        assert resolve_model(tier="tactical") == "gemini-4-neon"
+        assert resolve_model(tier="max") == "gemini-4-carbon"
+        assert resolve_model(requested="balanced") == "gemini-4-hydrogen"
 
     for legacy in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-pro"):
         try:

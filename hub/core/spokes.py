@@ -107,17 +107,76 @@ class SpokeMeshManager:
         command: str,
         target_spoke_id: Optional[str] = None,
         args: Optional[dict[str, Any]] = None,
+        *,
+        confirmed: bool = False,
+        require_capability: Optional[str] = "os-commands",
     ) -> dict[str, Any]:
+        """Policy-gated command dispatch.
+
+        This is the Hub-side half of the command choke point: it re-evaluates
+        the allowlist + confirmation policy itself (never trusting callers) and
+        only delivers to spokes that advertise the ``os-commands`` capability.
+        """
+        from .command_executor import validate_command_args
+        from .policy import evaluate_device_command
+
+        decision = evaluate_device_command(
+            command if isinstance(command, str) else "", confirmed=(confirmed is True)
+        )
+        if not decision.allowed:
+            return {
+                "command": decision.command,
+                "delivered_to": [],
+                "count": 0,
+                "status": "command_not_allowlisted",
+                "requires_confirmation": False,
+                "reason": decision.reason,
+            }
+        if decision.command == "none":
+            return {
+                "command": "none",
+                "delivered_to": [],
+                "count": 0,
+                "status": "noop",
+                "requires_confirmation": False,
+                "reason": decision.reason,
+            }
+        if decision.requires_confirmation and not decision.approved:
+            return {
+                "command": decision.command,
+                "delivered_to": [],
+                "count": 0,
+                "status": "confirmation_required",
+                "requires_confirmation": True,
+                "reason": decision.reason,
+            }
+        try:
+            clean_args = validate_command_args(args)
+        except ValueError:
+            return {
+                "command": decision.command,
+                "delivered_to": [],
+                "count": 0,
+                "status": "invalid_args",
+                "requires_confirmation": decision.requires_confirmation,
+                "reason": "invalid_args",
+            }
+
         packet = {
             "type": "spoke_command",
-            "command": command,
-            "args": args or {},
+            "command": decision.command,
+            "args": clean_args,
+            # Spokes only unlock high-impact commands when the Hub explicitly
+            # confirmed them (confirmed=True + policy approval).
+            "confirmed": bool(decision.requires_confirmation and confirmed is True),
             "timestamp": int(time.time()),
         }
         delivered_to: list[str] = []
         dead: list[str] = []
         for spoke in list(self._spokes.values()):
             if target_spoke_id and spoke.spoke_id != target_spoke_id:
+                continue
+            if require_capability and require_capability not in spoke.capabilities:
                 continue
             try:
                 await spoke.websocket.send_json(packet)
@@ -128,7 +187,14 @@ class SpokeMeshManager:
             async with self._lock:
                 for sid in dead:
                     self._spokes.pop(sid, None)
-        return {"command": command, "delivered_to": delivered_to, "count": len(delivered_to)}
+        return {
+            "command": decision.command,
+            "delivered_to": delivered_to,
+            "count": len(delivered_to),
+            "status": "dispatched",
+            "requires_confirmation": decision.requires_confirmation,
+            "reason": decision.reason,
+        }
 
 
 class SystemTelemetryMonitor:

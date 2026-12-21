@@ -23,5 +23,14 @@ hub/venv/
 
 # Logs & OS clutter
 *.log
+logs/
+runtime/
 .DS_Store
 Thumbs.db
+
+# Persisted JSON state (wiped by /api/compliance/purge; never commit)
+hub/nova_tasks.json
+hub/nova_alerts.json
+hub/nova_actions.json
+hub/nova_learning.json
+hub/nova_slate.json
