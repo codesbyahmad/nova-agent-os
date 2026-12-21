@@ -9,6 +9,7 @@ from .brain import (
     NeuralAudioBrain,
     SpeakerProfile,
 )
+from .compliance import redact_sensitive_info, strip_sensitive_fields
 from .memory import EpisodicMemoryStore
 from .missions import MissionQueueStore
 from .policy import (
@@ -132,6 +133,21 @@ class NovaOrchestrator:
         if tr_modified or kh_modified or rep_modified:
             policy_flags.append("non_latin_script_stripped")
 
+        redacted_transcript = redact_sensitive_info(clean_transcript)
+        redacted_english = redact_sensitive_info(decoded.english_translation)
+        redacted_khulasa = [redact_sensitive_info(b) for b in clean_khulasa]
+        redacted_replies = [redact_sensitive_info(r) for r in clean_replies]
+        if (
+            redacted_transcript != clean_transcript
+            or redacted_english != decoded.english_translation
+            or redacted_khulasa != clean_khulasa
+            or redacted_replies != clean_replies
+        ):
+            policy_flags.append("sensitive_data_redacted")
+        clean_transcript = redacted_transcript
+        clean_khulasa = redacted_khulasa
+        clean_replies = redacted_replies
+
         cmd_decision = evaluate_device_command(decoded.device_command, confirmed=False)
         effective_command = cmd_decision.command if cmd_decision.allowed else "none"
         if not cmd_decision.allowed:
@@ -142,12 +158,12 @@ class NovaOrchestrator:
         related_memories = await self.memory.search(clean_transcript, limit=3)
         latency = int((time.perf_counter() - t0) * 1000)
 
-        entities_dicts = [e.model_dump() for e in decoded.entities]
+        entities_dicts = strip_sensitive_fields([e.model_dump() for e in decoded.entities])
         ep_id = await self.memory.save_episode(
             transcript=clean_transcript,
             bullets=clean_khulasa,
             platform=platform,
-            english_translation=decoded.english_translation,
+            english_translation=redacted_english,
             emotion_state=decoded.emotion_state,
             urgency_score=decoded.urgency_score,
             sound_events=decoded.sound_events,
@@ -162,17 +178,17 @@ class NovaOrchestrator:
         for item in decoded.action_items[:3]:
             if item.title.strip():
                 mission = await self.missions.add_mission(
-                    title=item.title,
+                    title=redact_sensitive_info(item.title),
                     priority=item.priority,
-                    due_hint=item.due_hint,
+                    due_hint=redact_sensitive_info(item.due_hint),
                     source_episode_id=ep_id,
                 )
                 created_missions.append(mission)
 
         bullets_md = "\n".join(f"• {b}" for b in clean_khulasa)
         formatted = f"ROMAN URDU TRANSCRIPT\n{clean_transcript}\n\nAASAN KHULASA\n{bullets_md}"
-        if decoded.english_translation:
-            formatted += f"\n\nENGLISH TRANSLATION\n{decoded.english_translation}"
+        if redacted_english:
+            formatted += f"\n\nENGLISH TRANSLATION\n{redacted_english}"
         if related_memories:
             top_mem = related_memories[0]["metadata"].get("summary", "")
             if top_mem:
@@ -195,7 +211,7 @@ class NovaOrchestrator:
             latency_ms=latency,
             memory_hits=len(related_memories),
             recalled_context=related_memories,
-            english_translation=decoded.english_translation,
+            english_translation=redacted_english,
             urgency_score=decoded.urgency_score,
             sound_events=decoded.sound_events,
             speaker_profile=decoded.speaker_profile,
@@ -209,8 +225,8 @@ class NovaOrchestrator:
             command_confirmation_required=cmd_decision.requires_confirmation and not cmd_decision.approved,
         )
 
-        # Broadcast live telemetry event across all HUD dashboards & spokes
-        await self.mesh.broadcast({"type": "decode_broadcast", "payload": response.model_dump()})
+        # Broadcast redacted telemetry event across all HUD dashboards & spokes
+        await self.mesh.broadcast({"type": "decode_broadcast", "payload": strip_sensitive_fields(response.model_dump())})
 
         # Policy-gated OS command dispatch
         if cmd_decision.approved:
@@ -274,15 +290,32 @@ class NovaOrchestrator:
         if sum_modified or kh_modified or rep_modified:
             policy_flags.append("non_latin_script_stripped")
 
+        redacted_summary = redact_sensitive_info(clean_summary)
+        redacted_eng_summary = redact_sensitive_info(decoded.english_summary)
+        redacted_ocr = redact_sensitive_info(decoded.extracted_text)
+        redacted_khulasa = [redact_sensitive_info(b) for b in clean_khulasa]
+        redacted_replies = [redact_sensitive_info(r) for r in clean_replies]
+        if (
+            redacted_summary != clean_summary
+            or redacted_eng_summary != decoded.english_summary
+            or redacted_ocr != decoded.extracted_text
+            or redacted_khulasa != clean_khulasa
+            or redacted_replies != clean_replies
+        ):
+            policy_flags.append("sensitive_data_redacted")
+        clean_summary = redacted_summary
+        clean_khulasa = redacted_khulasa
+        clean_replies = redacted_replies
+
         ep_id = await self.memory.save_episode(
             transcript=clean_summary,
             bullets=clean_khulasa,
             platform=platform,
-            english_translation=decoded.english_summary,
+            english_translation=redacted_eng_summary,
             emotion_state=decoded.emotion_state,
             urgency_score=decoded.urgency_score,
             sound_events=decoded.hazards,
-            entities=[{"category": "other", "value": obj} for obj in decoded.detected_objects[:6]],
+            entities=strip_sensitive_fields([{"category": "other", "value": obj} for obj in decoded.detected_objects[:6]]),
             device_command="none",
             model_used=model_used,
             latency_ms=latency,
@@ -293,9 +326,9 @@ class NovaOrchestrator:
         for item in decoded.action_items[:3]:
             if item.title.strip():
                 mission = await self.missions.add_mission(
-                    title=item.title,
+                    title=redact_sensitive_info(item.title),
                     priority=item.priority,
-                    due_hint=item.due_hint,
+                    due_hint=redact_sensitive_info(item.due_hint),
                     source_episode_id=ep_id,
                 )
                 created_missions.append(mission)
@@ -310,8 +343,8 @@ class NovaOrchestrator:
         result = VisionTelemetryResponse(
             episode_id=ep_id,
             roman_urdu_summary=clean_summary,
-            english_summary=decoded.english_summary,
-            extracted_text=decoded.extracted_text,
+            english_summary=redacted_eng_summary,
+            extracted_text=redacted_ocr,
             aasan_khulasa=clean_khulasa,
             detected_objects=decoded.detected_objects,
             hazards=decoded.hazards,
@@ -325,7 +358,7 @@ class NovaOrchestrator:
             policy_flags=policy_flags,
         )
 
-        await self.mesh.broadcast({"type": "vision_broadcast", "payload": result.model_dump()})
+        await self.mesh.broadcast({"type": "vision_broadcast", "payload": strip_sensitive_fields(result.model_dump())})
         if decoded.urgency_score >= 75 or decoded.hazards:
             await self.mesh.broadcast(
                 {
@@ -380,9 +413,11 @@ class NovaOrchestrator:
         latency = int((time.perf_counter() - t0) * 1000)
         reply_text = "".join(full_reply).strip()
         if reply_text:
+            safe_message = redact_sensitive_info(message)
+            safe_reply = redact_sensitive_info(reply_text)
             await self.memory.save_episode(
-                transcript=f"User: {message} | N.O.V.A.: {reply_text[:280]}",
-                bullets=[reply_text[:180]],
+                transcript=f"User: {safe_message} | N.O.V.A.: {safe_reply[:280]}",
+                bullets=[safe_reply[:180]],
                 platform="agent-terminal",
                 emotion_state="neutral",
                 urgency_score=10,

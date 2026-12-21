@@ -523,6 +523,8 @@ async def ws_audio_channel(
     try:
         while True:
             packet = await websocket.receive()
+            if packet.get("type") == "websocket.disconnect":
+                break
             orch.mesh.touch(spoke.spoke_id)
             if "bytes" in packet and packet["bytes"] is not None:
                 pcm_buffer.extend(packet["bytes"])
