@@ -47,9 +47,11 @@ def test_hud_is_frameless_translucent_compact_and_docked(hud, hud_mod, qapp):
     from PyQt6.QtCore import QPoint, QRect
     from PyQt6.QtWidgets import QApplication
 
-    assert 320 <= hud.width() <= 420
-    assert hud.width() == hud_mod.HUD_WIDTH == 384
-    assert hud.height() == hud_mod.HUD_HEIGHT == 344
+    assert 240 <= hud.width() <= 320
+    assert hud.width() == hud_mod.HUD_WIDTH == 280
+    assert hud.height() == hud_mod.HUD_HEIGHT == 240
+    assert hud.orb.width() == hud_mod.ORB_WIDTH == 124
+    assert hud.orb.height() == hud_mod.ORB_HEIGHT == 148
     assert hud.minimumSize() == hud.maximumSize()
 
     flags = hud.windowFlags()
@@ -132,12 +134,12 @@ def test_hud_paint_is_dark_panel_not_white(hud, hud_mod, qapp):
     # Truly transparent HUD: empty space between/around robot and capsule buttons has alpha == 0
     # and is excluded from the click-through mask (zero full-window box or white canvas).
     empty_points = (
-        (6, hud.height() // 2),
-        (hud.width() - 6, hud.height() // 2),
-        (10, hud.height() - 10),
-        (hud.width() - 10, hud.height() - 10),
-        (45, hud.height() - 50),
-        (hud.width() - 45, hud.height() - 50),
+        (4, hud.height() // 2),
+        (hud.width() - 4, hud.height() // 2),
+        (6, hud.height() - 6),
+        (hud.width() - 6, hud.height() - 6),
+        (32, hud.height() - 32),
+        (hud.width() - 32, hud.height() - 32),
     )
     for x, y in empty_points:
         pixel = image.pixelColor(x, y)

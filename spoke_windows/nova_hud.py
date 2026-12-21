@@ -121,13 +121,17 @@ from core.command_executor import execute_device_command  # noqa: E402
 
 HUB_WS_URL = os.environ.get("NOVA_HUB_WS", "ws://127.0.0.1:8000/ws/audio?platform=windows")
 
-# Compact panel geometry (width target 320-420 px).
-HUD_WIDTH = 384
-HUD_HEIGHT = 344
-PANEL_RADIUS = 18
+# Compact panel geometry (compact desktop companion matching original ~270px ratio).
+HUD_WIDTH = 280
+HUD_HEIGHT = 240
+ORB_WIDTH = 124
+ORB_HEIGHT = 148
+ORB_REF_WIDTH = 176.0
+ORB_REF_HEIGHT = 214.0
+PANEL_RADIUS = 14
 CARD_WIDTH = 420
 CARD_HEIGHT = 280
-DOCK_MARGIN = 18
+DOCK_MARGIN = 16
 PEEK_IDLE_SECONDS = 5.0
 APPROVAL_TIMEOUT_SECONDS = 30.0
 
@@ -976,7 +980,7 @@ class OrbCanvas(QWidget):
     def __init__(self, owner: "NovaOrbitalCompanion"):
         super().__init__(owner)
         self._owner = owner
-        self.setFixedSize(176, 214)
+        self.setFixedSize(ORB_WIDTH, ORB_HEIGHT)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -1005,7 +1009,11 @@ class OrbCanvas(QWidget):
 
         primary, secondary, resolved_state = self._palette()
         bob = math.sin(owner.phase) * 4.5
-        cx = self.width() / 2.0
+        scale = min(self.width() / ORB_REF_WIDTH, self.height() / ORB_REF_HEIGHT)
+        p.translate(self.width() / 2.0, self.height() / 2.0)
+        p.scale(scale, scale)
+        p.translate(-ORB_REF_WIDTH / 2.0, -ORB_REF_HEIGHT / 2.0)
+        cx = ORB_REF_WIDTH / 2.0
         cy = 90.0 + bob
 
         # 0. Soft radial cyan/state rim glow aura behind the robot
@@ -1280,27 +1288,27 @@ class NovaOrbitalCompanion(QWidget):
 
     def _build_layout(self):
         root = QVBoxLayout(self)
-        root.setContentsMargins(10, 8, 10, 8)
-        root.setSpacing(4)
+        root.setContentsMargins(6, 6, 6, 6)
+        root.setSpacing(3)
 
         header = QHBoxLayout()
-        header.setContentsMargins(4, 0, 4, 0)
-        header.setSpacing(6)
-        self.title_lbl = QLabel("◈ N.O.V.A. // HYPERION")
-        self.title_lbl.setFixedHeight(20)
+        header.setContentsMargins(2, 0, 2, 0)
+        header.setSpacing(4)
+        self.title_lbl = QLabel("◈ N.O.V.A. // v5")
+        self.title_lbl.setFixedHeight(16)
         self.title_lbl.setStyleSheet(
-            "color: #22d3ee; font-family: Consolas; font-weight: bold; font-size: 11px; "
+            "color: #22d3ee; font-family: Consolas; font-weight: bold; font-size: 9px; "
             "background: rgba(5, 12, 25, 200); border: 1px solid rgba(34, 211, 238, 120); "
-            "border-radius: 9px; padding: 1px 8px;"
+            "border-radius: 7px; padding: 0px 6px;"
         )
         self.title_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.status_lbl = QLabel("● OFFLINE")
-        self.status_lbl.setFixedHeight(20)
+        self.status_lbl.setFixedHeight(16)
         self.status_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.status_lbl.setStyleSheet(
-            "color: #f59e0b; font-family: Consolas; font-weight: bold; font-size: 10.5px; "
+            "color: #f59e0b; font-family: Consolas; font-weight: bold; font-size: 8.5px; "
             "background: rgba(5, 12, 25, 200); border: 1px solid rgba(245, 158, 11, 140); "
-            "border-radius: 9px; padding: 1px 8px;"
+            "border-radius: 7px; padding: 0px 6px;"
         )
         self.status_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         header.addWidget(self.title_lbl)
@@ -1315,16 +1323,16 @@ class NovaOrbitalCompanion(QWidget):
         # Bottom center: PATROL
         bay = QHBoxLayout()
         bay.setContentsMargins(0, 0, 0, 0)
-        bay.setSpacing(4)
+        bay.setSpacing(3)
 
         self.left_col = QVBoxLayout()
         self.left_col.setContentsMargins(0, 0, 0, 0)
-        self.left_col.setSpacing(6)
+        self.left_col.setSpacing(5)
         self.left_col.addStretch(1)
 
         self.right_col = QVBoxLayout()
         self.right_col.setContentsMargins(0, 0, 0, 0)
-        self.right_col.setSpacing(10)
+        self.right_col.setSpacing(7)
         self.right_col.addStretch(1)
 
         self.orb = OrbCanvas(self)
@@ -1341,12 +1349,12 @@ class NovaOrbitalCompanion(QWidget):
         root.addLayout(self.bottom_row)
 
         self.footer_lbl = QLabel("STATE: idle // LINK: offline")
-        self.footer_lbl.setFixedHeight(16)
+        self.footer_lbl.setFixedHeight(14)
         self.footer_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
         self.footer_lbl.setStyleSheet(
-            "color: #cbd5e1; font-family: Consolas; font-size: 9.5px; "
+            "color: #cbd5e1; font-family: Consolas; font-size: 8px; "
             "background: rgba(5, 12, 25, 190); border: 1px solid rgba(34, 211, 238, 80); "
-            "border-radius: 8px; padding: 0px 8px;"
+            "border-radius: 6px; padding: 0px 6px;"
         )
         self.footer_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         root.addWidget(self.footer_lbl, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -1358,8 +1366,8 @@ class NovaOrbitalCompanion(QWidget):
         self.toast_lbl.setWordWrap(False)
         self.toast_lbl.setStyleSheet(
             "QLabel { background: rgba(5, 15, 30, 245); color: #e0f7ff; "
-            "border: 1px solid #22d3ee; border-radius: 9px; padding: 4px 12px; "
-            "font-family: Consolas; font-size: 10px; font-weight: bold; }"
+            "border: 1px solid #22d3ee; border-radius: 6px; padding: 1px 7px; "
+            "font-family: Consolas; font-size: 8px; font-weight: bold; }"
         )
         self.toast_lbl.hide()
         self._toast_timer = QTimer(self)
@@ -1423,8 +1431,8 @@ class NovaOrbitalCompanion(QWidget):
         # bright cyan glowing outline, crisp white uppercase bold label.
         self._button_style = (
             "QPushButton { background-color: rgba(6, 14, 30, 240); color: #f0f9ff; "
-            "border: 1.6px solid #22d3ee; border-radius: 17px; font-family: Consolas; "
-            "font-size: 10.5px; font-weight: bold; padding: 2px 5px; }"
+            "border: 1.4px solid #22d3ee; border-radius: 13px; font-family: Consolas; "
+            "font-size: 8.5px; font-weight: bold; padding: 1px 3px; }"
             "QPushButton:hover { background-color: rgba(8, 145, 178, 240); border-color: #67e8f9; color: #ffffff; }"
             "QPushButton:pressed { background-color: #155e75; border-color: #cffafe; }"
             "QPushButton:focus { border: 2px solid #f8fafc; background-color: rgba(14, 116, 144, 230); }"
@@ -1460,25 +1468,25 @@ class NovaOrbitalCompanion(QWidget):
         for label, attr, handler in self._button_specs:
             btn = QPushButton(label, self)
             btn.setObjectName(attr)
-            btn.setFixedHeight(34)
+            btn.setFixedHeight(26)
             btn.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setStyleSheet(self._button_style)
             btn.setToolTip(tooltips[label])
             btn.setAccessibleName(f"N.O.V.A. {label}")
             btn.setIcon(_make_button_icon(attr))
-            btn.setIconSize(QSize(11, 11))
+            btn.setIconSize(QSize(9, 9))
             btn.clicked.connect(handler)
             setattr(self, attr, btn)
             if attr in left_keys:
-                btn.setFixedWidth(74)
+                btn.setFixedWidth(58)
                 self.left_col.addWidget(btn)
             elif attr in right_keys:
-                btn.setFixedWidth(94)
+                btn.setFixedWidth(72)
                 self.right_col.addWidget(btn)
             else:
                 # Bottom center: PATROL
-                btn.setFixedWidth(124)
+                btn.setFixedWidth(96)
                 self.bottom_row.insertWidget(1, btn)
 
         self.left_col.addStretch(1)
@@ -1509,15 +1517,15 @@ class NovaOrbitalCompanion(QWidget):
             og = orb.geometry()
             if not og.isEmpty():
                 cx = og.left() + og.width() / 2.0
-                cy = og.top() + 106.0
-                rx = og.width() / 2.0 - 2.0
-                ry = min(og.height() / 2.0, 96.0)
+                cy = og.top() + og.height() * 0.49
+                rx = og.width() * 0.48
+                ry = og.height() * 0.45
                 path = QPainterPath()
                 path.addEllipse(QPointF(cx, cy), rx, ry)
                 region = region.united(QRegion(path.toFillPolygon().toPolygon()))
 
         # 3. Compact header/footer/toast status pills
-        for lbl_name, radius in (("title_lbl", 9), ("status_lbl", 9), ("footer_lbl", 8), ("toast_lbl", 8)):
+        for lbl_name, radius in (("title_lbl", 7), ("status_lbl", 7), ("footer_lbl", 6), ("toast_lbl", 6)):
             lbl = getattr(self, lbl_name, None)
             if lbl is not None and lbl.isVisible():
                 if lbl_name == "footer_lbl" and getattr(self, "toast_lbl", None) is not None and self.toast_lbl.isVisible():
@@ -1600,19 +1608,19 @@ class NovaOrbitalCompanion(QWidget):
             text = text[:59].rstrip() + "..."
         self.toast_lbl.setStyleSheet(
             f"QLabel {{ background: {bg}; color: {fg}; border: 1px solid {border}; "
-            "border-radius: 8px; padding: 2px 10px; font-family: Consolas; font-size: 9.5px; font-weight: bold; }"
+            "border-radius: 6px; padding: 1px 7px; font-family: Consolas; font-size: 8px; font-weight: bold; }"
         )
         self.toast_lbl.setText(text)
         self.toast_lbl.adjustSize()
-        max_w = self.width() - 28
+        max_w = self.width() - 16
         if self.toast_lbl.width() > max_w:
             self.toast_lbl.setFixedWidth(max_w)
-        x = max(14, (self.width() - self.toast_lbl.width()) // 2)
-        y = max(8, self.height() - self.toast_lbl.height() - 6)
+        x = max(8, (self.width() - self.toast_lbl.width()) // 2)
+        y = max(6, self.height() - self.toast_lbl.height() - 4)
         self.toast_lbl.move(x, y)
         if hasattr(self, "footer_lbl"):
             self.footer_lbl.setStyleSheet(
-                "color: transparent; font-family: Consolas; font-size: 9.5px; background: transparent; border: none;"
+                "color: transparent; font-family: Consolas; font-size: 8px; background: transparent; border: none;"
             )
         self.toast_lbl.show()
         self.toast_lbl.raise_()
@@ -1623,9 +1631,9 @@ class NovaOrbitalCompanion(QWidget):
         self.toast_lbl.hide()
         if hasattr(self, "footer_lbl"):
             self.footer_lbl.setStyleSheet(
-                "color: #cbd5e1; font-family: Consolas; font-size: 9.5px; "
+                "color: #cbd5e1; font-family: Consolas; font-size: 8px; "
                 "background: rgba(5, 12, 25, 190); border: 1px solid rgba(34, 211, 238, 80); "
-                "border-radius: 8px; padding: 0px 8px;"
+                "border-radius: 6px; padding: 0px 6px;"
             )
             self.footer_lbl.setVisible(not self._sleeping)
         self._apply_mask()
@@ -1633,9 +1641,9 @@ class NovaOrbitalCompanion(QWidget):
     def _set_status_badge(self, text: str, color: str) -> None:
         self.status_lbl.setText(text)
         self.status_lbl.setStyleSheet(
-            f"color: {color}; font-family: Consolas; font-weight: bold; font-size: 10.5px; "
+            f"color: {color}; font-family: Consolas; font-weight: bold; font-size: 8.5px; "
             f"background: rgba(5, 12, 25, 200); border: 1px solid {color}; "
-            "border-radius: 9px; padding: 1px 8px;"
+            "border-radius: 7px; padding: 0px 6px;"
         )
         if self.isVisible():
             self._apply_mask()
@@ -2503,21 +2511,21 @@ class NovaOrbitalCompanion(QWidget):
             elif not self._sleeping and self.frameGeometry().contains(current_mouse):
                 self._idle_started = now
 
-        idle_conditions = (
-            self.state == "idle"
-            and not self.patrol_mode
-            and not self.capture.active
-            and self.drag_offset is None
-            and not self.card.isVisible()
-            and not self.correction_dialog.isVisible()
-            and not self.toast_lbl.isVisible()
-            and not self.frameGeometry().contains(current_mouse)
+        active_conditions = (
+            self.state != "idle"
+            or self.patrol_mode
+            or self.capture.active
+            or self.drag_offset is not None
+            or self.card.isVisible()
+            or self.correction_dialog.isVisible()
+            or self.frameGeometry().contains(current_mouse)
         )
-        if idle_conditions and now - self._idle_started >= PEEK_IDLE_SECONDS:
+        if active_conditions:
+            if self._sleeping or self._peek_active:
+                self._wake_controls()
+        elif not self.toast_lbl.isVisible() and now - self._idle_started >= PEEK_IDLE_SECONDS:
             if not self._sleeping:
                 self._enter_sleep_mode()
-        elif not idle_conditions and (self._sleeping or self._peek_active):
-            self._wake_controls()
 
         # Autonomous screen-border patrol physics when enabled
         if self.patrol_mode and self.drag_offset is None:
