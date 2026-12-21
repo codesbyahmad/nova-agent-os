@@ -252,7 +252,7 @@ def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, qapp):
     hud._enter_sleep_mode()
     qapp.processEvents()
     assert hud._sleeping is True
-    assert hud.windowOpacity() == pytest.approx(0.72, abs=0.01)
+    assert hud.windowOpacity() == pytest.approx(0.78, abs=0.01)
     assert hud.orb.isVisible() is True
     assert hud.title_lbl.isVisible() is True
     assert hud.status_lbl.isVisible() is True
@@ -268,6 +268,35 @@ def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, qapp):
     assert hud._sleeping is False
     assert hud.windowOpacity() == 1.0
     assert hud.mask().contains(btn_center) is True
+
+
+def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, monkeypatch):
+    from PyQt6.QtWidgets import QApplication
+
+    geo = QApplication.primaryScreen().availableGeometry()
+    hud._dock_to_screen()
+    base = hud.pos()
+
+    # Edge-peek enabled: target slides slightly toward nearest edge, keeping >= PEEK_VISIBLE_WIDTH on-screen.
+    monkeypatch.setenv("NOVA_HUD_EDGE_PEEK", "1")
+    target = hud._compute_edge_peek_target(geo)
+    visible_on_right = (geo.right() + 1) - target.x()
+    assert visible_on_right >= hud_mod.PEEK_VISIBLE_WIDTH
+    assert target.x() >= geo.left() - (hud.width() - hud_mod.PEEK_VISIBLE_WIDTH)
+    assert target.y() >= geo.top() and target.y() + hud.height() <= geo.bottom() + 1
+
+    # Wake restores the exact full base position and opacity.
+    hud._enter_sleep_mode()
+    hud._move_clamped(target)
+    hud._wake_controls()
+    assert hud.pos() == base
+    assert hud.windowOpacity() == 1.0
+
+    # Opt-out disables sliding while keeping soft dim.
+    monkeypatch.setenv("NOVA_HUD_EDGE_PEEK", "0")
+    hud._enter_sleep_mode()
+    assert hud._peek_target_position == base
+    hud._wake_controls()
 
 
 def test_hud_crash_logger_writes_runtime_log(hud_mod, tmp_path, monkeypatch):

@@ -134,6 +134,7 @@ CARD_WIDTH = 420
 CARD_HEIGHT = 280
 DOCK_MARGIN = 16
 PEEK_IDLE_SECONDS = 5.0
+PEEK_VISIBLE_WIDTH = 176  # Minimum clickable robot/edge strip kept inside availableGeometry()
 APPROVAL_TIMEOUT_SECONDS = 30.0
 
 # Global hotkey (opt-in via NOVA_ENABLE_GLOBAL_HOTKEY=1)
@@ -1560,23 +1561,53 @@ class NovaOrbitalCompanion(QWidget):
                 btn.setVisible(True)
         self._apply_mask()
 
+    def _edge_peek_enabled(self) -> bool:
+        return os.environ.get("NOVA_HUD_EDGE_PEEK", "1").strip() != "0"
+
+    def _compute_edge_peek_target(self, geo) -> QPoint:
+        """Slide toward nearest horizontal edge while keeping PEEK_VISIBLE_WIDTH on-screen."""
+        base = self._clamp_to_available_geometry(
+            self._peek_base_position if not self._peek_base_position.isNull() else self.pos()
+        )
+        visible_strip = min(self.width(), max(120, PEEK_VISIBLE_WIDTH))
+        max_overhang = max(0, self.width() - visible_strip)
+        left_dist = abs(base.x() - geo.left())
+        right_dist = abs((base.x() + self.width()) - (geo.right() + 1))
+        if left_dist <= right_dist:
+            target_x = geo.left() - max_overhang
+        else:
+            target_x = geo.right() + 1 - visible_strip
+        target_y = max(geo.top(), min(base.y(), geo.bottom() - self.height() + 1))
+        return QPoint(target_x, target_y)
+
     def _enter_sleep_mode(self) -> None:
-        """Gentle idle dim (never hides the robot or collapses controls)."""
+        """Gentle idle dim + optional bounded edge-peek (never hides robot off-screen)."""
         if self._sleeping:
             return
+        screen = self._screen_for_window() or QApplication.primaryScreen()
+        self._peek_base_position = self._clamp_to_available_geometry(self.pos(), screen)
         self._sleeping = True
         self._peek_active = True
         self._set_controls_visible(True)
-        self.setWindowOpacity(0.72)
+        self.setWindowOpacity(0.78)
+        if self._edge_peek_enabled() and screen is not None:
+            self._peek_target_position = self._compute_edge_peek_target(screen.availableGeometry())
+        else:
+            self._peek_target_position = QPoint(self._peek_base_position)
         self._sync_clock_state()
         self.orb.update()
 
     def _wake_controls(self) -> None:
-        """Restore crisp full opacity on hover, click, or activity."""
+        """Restore full on-screen position and crisp 1.0 opacity on hover, click, or activity."""
         changed = self._sleeping or self._peek_active
         self._sleeping = False
         self._peek_active = False
         self.setWindowOpacity(1.0)
+        if changed and not self._peek_base_position.isNull():
+            restored = self._clamp_to_available_geometry(self._peek_base_position)
+            self._move_clamped(restored)
+            self._peek_base_position = QPoint(restored)
+            self._peek_target_position = QPoint(restored)
         self._idle_started = time.monotonic()
         self._last_mouse_pos = QCursor.pos()
         if changed:
@@ -1612,7 +1643,7 @@ class NovaOrbitalCompanion(QWidget):
         super().moveEvent(event)
         if self._clamping_move or self._platform_is_offscreen() or not self.isVisible():
             return
-        if self.drag_offset is not None:
+        if self.drag_offset is not None or (self._sleeping and self._edge_peek_enabled()):
             return
         self._ensure_on_screen()
 
@@ -2569,6 +2600,20 @@ class NovaOrbitalCompanion(QWidget):
         elif not self.toast_lbl.isVisible() and now - self._idle_started >= PEEK_IDLE_SECONDS:
             if not self._sleeping:
                 self._enter_sleep_mode()
+
+        # Smooth bounded side edge-peek animation while idle/sleeping
+        if self._sleeping and self._edge_peek_enabled() and self.drag_offset is None:
+            screen = self._screen_for_window() or QApplication.primaryScreen()
+            if screen is not None:
+                target = self._compute_edge_peek_target(screen.availableGeometry())
+                self._peek_target_position = target
+                step = max(1, int(round(360 * dt)))
+                dx = target.x() - self.x()
+                dy = target.y() - self.y()
+                nx = target.x() if abs(dx) <= step else self.x() + (step if dx > 0 else -step)
+                ny = target.y() if abs(dy) <= step else self.y() + (step if dy > 0 else -step)
+                if nx != self.x() or ny != self.y():
+                    self._move_clamped(QPoint(nx, ny))
 
         # Autonomous screen-border patrol physics when enabled
         if self.patrol_mode and self.drag_offset is None:
