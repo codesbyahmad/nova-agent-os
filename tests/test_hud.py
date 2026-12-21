@@ -320,11 +320,27 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud.enterEvent(None)
     assert hud._sleeping is True
 
+    # Double-click + drag moves the robot WITHOUT opening icons!
+    import time
+
     click_pt = QPointF(hud.orb.geometry().center())
     press = QMouseEvent(QMouseEvent.Type.MouseButtonPress, click_pt, hud.mapToGlobal(click_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
     release = QMouseEvent(QMouseEvent.Type.MouseButtonRelease, click_pt, hud.mapToGlobal(click_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    dbl = QMouseEvent(QMouseEvent.Type.MouseButtonDblClick, click_pt, hud.mapToGlobal(click_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
     hud.mousePressEvent(press)
     hud.mouseReleaseEvent(release)
+    hud.mouseDoubleClickEvent(dbl)
+    hud.mouseReleaseEvent(release)
+    time.sleep(0.28)
+    qapp.processEvents()
+    assert hud._sleeping is True
+    assert hud.btn_sys.isVisible() is False
+
+    # Single click opens all buttons back at base pos after the double-click guard timer.
+    hud.mousePressEvent(press)
+    hud.mouseReleaseEvent(release)
+    time.sleep(0.28)
+    qapp.processEvents()
     assert hud._sleeping is False
     assert hud.pos() == base
     assert hud.peek_tilt == 0.0

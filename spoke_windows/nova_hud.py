@@ -1299,6 +1299,11 @@ class NovaOrbitalCompanion(QWidget):
             self.link.start()
         self._register_global_hotkey()
 
+        self._double_click_drag = False
+        self._single_click_timer = QTimer(self)
+        self._single_click_timer.setSingleShot(True)
+        self._single_click_timer.setInterval(240)
+        self._single_click_timer.timeout.connect(self._on_single_click)
         self.clock = QTimer(self)
         self.clock.timeout.connect(self._tick)
         # Started in showEvent (animations stay paused while hidden/idle).
@@ -2720,33 +2725,61 @@ class NovaOrbitalCompanion(QWidget):
 
         self.orb.update()
 
-    # -- mouse drag / click-to-open (panel + orb; buttons keep their own clicks) --
+    # -- mouse drag / single-click open vs double-click pick-and-drop ---------
+    def _on_single_click(self) -> None:
+        if self._double_click_drag or self.drag_offset is not None:
+            return
+        if self._sleeping or self._peek_active:
+            self._last_state_toggle = 0.0
+            self._restore_full_window()
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             self._press_pt = event.globalPosition().toPoint()
             self._sync_clock_state()
 
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            # Cancel any pending single-click wake so double-click + drag moves freely without opening icons.
+            self._single_click_timer.stop()
+            self._double_click_drag = True
+            self.drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._press_pt = event.globalPosition().toPoint()
+            self._sync_clock_state()
+
     def mouseMoveEvent(self, event):
         if self.drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            if (event.globalPosition().toPoint() - self._press_pt).manhattanLength() >= 6:
+                self._single_click_timer.stop()
             target = self._clamp_to_available_geometry(event.globalPosition().toPoint() - self.drag_offset)
             self._move_clamped(target)
 
     def mouseReleaseEvent(self, event):
         if self.drag_offset is not None:
             moved = (event.globalPosition().toPoint() - self._press_pt).manhattanLength()
+            was_double = self._double_click_drag
             self.drag_offset = None
-            if moved < 6:
-                # Clicking the peeking robot opens its capsule icons.
-                self._last_state_toggle = 0.0
-                self._restore_full_window()
+            self._double_click_drag = False
+            if was_double:
+                self._single_click_timer.stop()
+                if moved >= 6:
+                    self._snap_to_nearest_edge()
+                    if self._sleeping:
+                        self._idle_started = time.monotonic()
+            elif moved < 6:
+                if self._sleeping or self._peek_active:
+                    # Wait past the double-click window before opening icons.
+                    self._single_click_timer.start()
             else:
+                self._single_click_timer.stop()
                 self._snap_to_nearest_edge()
                 if not self._sleeping:
                     self.show_toast("Position snapped and saved", "info", 1200)
             self._sync_clock_state()
 
     def closeEvent(self, event):
+        self._single_click_timer.stop()
         self.clock.stop()
         self._toast_timer.stop()
         self.capture.stop()
