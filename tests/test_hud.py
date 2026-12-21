@@ -263,7 +263,12 @@ def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, hud_mod, qapp, monkey
     assert hud.mask().contains(orb_center) is True
     assert hud.mask().contains(btn_center) is False
 
-    # Wake on hover/hazard alert: all buttons + chrome reappear at full 1.00 opacity.
+    # Wake on click/hazard alert: all buttons + chrome reappear at full 1.00 opacity.
+    # Hovering alone (enterEvent while sleeping) must NOT open buttons!
+    hud.enterEvent(None)
+    assert hud._sleeping is True
+    assert hud.btn_sys.isVisible() is False
+
     hud._last_state_toggle = 0.0
     hud.on_fault("Acoustic hazard detected")
     qapp.processEvents()
@@ -276,21 +281,23 @@ def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, hud_mod, qapp, monkey
 
 
 def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, monkeypatch):
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
     from PyQt6.QtWidgets import QApplication
 
     geo = QApplication.primaryScreen().availableGeometry()
     hud._dock_to_screen()
     base = hud.pos()
 
-    # Defaults: NOVA_HUD_EDGE_PEEK=1 & NOVA_HUD_IDLE_HIDE=1 -> robot playfully peeks at screen edge with icons hidden.
+    # Defaults: NOVA_HUD_EDGE_PEEK=1 & NOVA_HUD_IDLE_HIDE=1 -> steady edge peek (sway_px=0) with icons hidden.
     monkeypatch.delenv("NOVA_HUD_EDGE_PEEK", raising=False)
     monkeypatch.delenv("NOVA_HUD_IDLE_HIDE", raising=False)
     assert hud._edge_peek_enabled() is True
     assert hud._idle_hide_enabled() is True
-    target = hud._compute_edge_peek_target(geo, sway_px=6)
+    target = hud._compute_edge_peek_target(geo, sway_px=0)
     orb_screen_left = target.x() + hud.orb.x()
     orb_visible_on_right = (geo.right() + 1) - orb_screen_left
-    assert 60 <= orb_visible_on_right <= hud_mod.PEEK_VISIBLE_WIDTH  # Deep tuck leaving tilted head on-screen
+    assert 60 <= orb_visible_on_right <= hud_mod.PEEK_VISIBLE_WIDTH  # Deep tuck leaving 135-deg head on-screen
     assert target.y() >= geo.top() and target.y() + hud.height() <= geo.bottom() + 1
 
     # On live non-offscreen desktop, clearMask() avoids 250% DPI QRegion clipping.
@@ -301,7 +308,7 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud._apply_mask()
     assert hud.mask().isEmpty() is False
 
-    # Short debounce blocks instant same-tick bounce, then wake restores base pos, buttons, 0 deg tilt, 1.00 opacity.
+    # Hover while sleeping stays steady at edge; explicit click opens all buttons back at base pos!
     hud._last_state_toggle = 0.0
     hud._enter_sleep_mode()
     assert hud._sleeping is True
@@ -310,11 +317,14 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     assert hud.btn_sys.isVisible() is False
     assert abs(hud.peek_tilt) == pytest.approx(hud_mod.PEEK_INCLINE_DEG, abs=0.5)
     hud._move_clamped(target)
-    hud._wake_controls()
+    hud.enterEvent(None)
     assert hud._sleeping is True
 
-    hud._last_state_toggle = 0.0
-    hud._wake_controls()
+    click_pt = QPointF(hud.orb.geometry().center())
+    press = QMouseEvent(QMouseEvent.Type.MouseButtonPress, click_pt, hud.mapToGlobal(click_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    release = QMouseEvent(QMouseEvent.Type.MouseButtonRelease, click_pt, hud.mapToGlobal(click_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    hud.mousePressEvent(press)
+    hud.mouseReleaseEvent(release)
     assert hud._sleeping is False
     assert hud.pos() == base
     assert hud.peek_tilt == 0.0

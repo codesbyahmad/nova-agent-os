@@ -571,22 +571,22 @@ class PcmAudioCapture:
 # Holographic Telemetry & Approval Card (separate rounded popup)
 # ---------------------------------------------------------------------------
 _CARD_STYLE_BTN = (
-    "QPushButton { background: rgba(8, 145, 178, 220); color: #f8fafc; "
-    "border: 1px solid #67e8f9; border-radius: 6px; padding: 6px 12px; "
+    "QPushButton { background: #FFFFFF; color: #000000; "
+    "border: 1px solid #FFFFFF; border-radius: 6px; padding: 6px 12px; "
     "font-family: Consolas; font-size: 11px; font-weight: bold; }"
-    "QPushButton:hover { background: rgba(34, 211, 238, 220); color: #041018; }"
-    "QPushButton:pressed { background: rgba(8, 145, 178, 255); }"
-    "QPushButton:focus { border: 2px solid #f8fafc; }"
-    "QPushButton:disabled { background: rgba(30, 41, 59, 180); color: #64748b; border-color: #334155; }"
+    "QPushButton:hover { background: #E5E5E5; border-color: #E5E5E5; color: #000000; }"
+    "QPushButton:pressed { background: #D4D4D8; color: #000000; }"
+    "QPushButton:focus { border: 2px solid #A1A1AA; }"
+    "QPushButton:disabled { background: #141414; color: #525252; border-color: #262626; }"
 )
 _CARD_STYLE_DENY = (
-    "QPushButton { background: rgba(30, 41, 59, 230); color: #fecdd3; "
-    "border: 1px solid #fb7185; border-radius: 6px; padding: 6px 12px; "
+    "QPushButton { background: #0A0A0A; color: #FAFAFA; "
+    "border: 1px solid #262626; border-radius: 6px; padding: 6px 12px; "
     "font-family: Consolas; font-size: 11px; font-weight: bold; }"
-    "QPushButton:hover { background: rgba(190, 18, 60, 220); color: #fff; }"
-    "QPushButton:pressed { background: rgba(136, 19, 55, 255); }"
-    "QPushButton:focus { border: 2px solid #f8fafc; }"
-    "QPushButton:disabled { background: rgba(30, 41, 59, 180); color: #64748b; border-color: #334155; }"
+    "QPushButton:hover { background: rgba(239, 68, 68, 220); border-color: #EF4444; color: #FFFFFF; }"
+    "QPushButton:pressed { background: #DC2626; color: #FFFFFF; }"
+    "QPushButton:focus { border: 2px solid #FAFAFA; }"
+    "QPushButton:disabled { background: #0A0A0A; color: #525252; border-color: #262626; }"
 )
 
 
@@ -619,26 +619,26 @@ class HologramCard(QWidget):
         top.setSpacing(6)
         self.header_lbl = QLabel("◈ N.O.V.A. TELEMETRY // READY")
         self.header_lbl.setStyleSheet(
-            "color: #22d3ee; font-family: Consolas; font-weight: bold; font-size: 13px; background: transparent;"
+            "color: #FAFAFA; font-family: Consolas; font-weight: bold; font-size: 13px; background: transparent;"
         )
         self.header_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.btn_copy = QPushButton("COPY")
         self.btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_copy.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_copy.setStyleSheet(
-            "QPushButton { background: rgba(8, 145, 178, 220); color: white; border: 1px solid #67e8f9; "
+            "QPushButton { background: #FFFFFF; color: #000000; border: 1px solid #FFFFFF; "
             "border-radius: 5px; padding: 3px 9px; font-family: Consolas; font-weight: bold; font-size: 11px; }"
-            "QPushButton:hover { background: rgba(34, 211, 238, 230); color: #041018; }"
-            "QPushButton:focus { border: 2px solid #f8fafc; }"
+            "QPushButton:hover { background: #E5E5E5; color: #000000; }"
+            "QPushButton:focus { border: 2px solid #A1A1AA; }"
         )
         self.btn_close = QPushButton("✕")
         self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_close.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.btn_close.setStyleSheet(
-            "QPushButton { background: rgba(30, 41, 59, 220); color: #94a3b8; border: 1px solid #475569; "
+            "QPushButton { background: #0A0A0A; color: #A1A1AA; border: 1px solid #262626; "
             "border-radius: 5px; padding: 3px 8px; font-weight: bold; font-size: 11px; }"
-            "QPushButton:hover { color: #fff; border-color: #94a3b8; }"
-            "QPushButton:focus { border: 2px solid #f8fafc; }"
+            "QPushButton:hover { background: #141414; color: #FAFAFA; border-color: #525252; }"
+            "QPushButton:focus { border: 2px solid #FAFAFA; }"
         )
         self.btn_close.setToolTip("Close telemetry card")
         top.addWidget(self.header_lbl)
@@ -674,8 +674,8 @@ class HologramCard(QWidget):
         self.display.setReadOnly(True)
         self.display.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.display.setStyleSheet(
-            "QTextEdit { background-color: rgba(6, 12, 24, 235); color: #f8fafc; "
-            "border: 1px solid rgba(34, 211, 238, 140); border-radius: 8px; "
+            "QTextEdit { background-color: #000000; color: #FAFAFA; "
+            "border: 1px solid #262626; border-radius: 8px; "
             "padding: 10px; font-family: 'Segoe UI'; font-size: 14px; }"
         )
         layout.addWidget(self.display, 1)
@@ -691,18 +691,18 @@ class HologramCard(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
         gradient = QLinearGradient(r.topLeft(), r.bottomRight())
-        gradient.setColorAt(0.0, QColor(9, 18, 36, 246))
-        gradient.setColorAt(0.55, QColor(6, 13, 27, 244))
-        gradient.setColorAt(1.0, QColor(5, 10, 22, 246))
+        gradient.setColorAt(0.0, QColor(12, 12, 12, 248))
+        gradient.setColorAt(0.55, QColor(8, 8, 8, 248))
+        gradient.setColorAt(1.0, QColor(0, 0, 0, 248))
         p.setBrush(QBrush(gradient))
-        p.setPen(QPen(QColor(34, 211, 238, 180), 1.5))
+        p.setPen(QPen(QColor("#262626"), 1.5))
         p.drawRoundedRect(r, 14, 14)
 
-        # Inner hairline + corner reticle brackets.
+        # Inner hairline + crisp monochrome corner brackets matching web .nova-panel.
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor(34, 211, 238, 38), 1.0))
+        p.setPen(QPen(QColor(255, 255, 255, 24), 1.0))
         p.drawRoundedRect(r.adjusted(4, 4, -4, -4), 11, 11)
-        p.setPen(QPen(QColor("#38bdf8"), 2.5))
+        p.setPen(QPen(QColor("#FAFAFA"), 2.0))
         bl = 16
         p.drawLine(int(r.left()), int(r.top() + bl), int(r.left()), int(r.top()))
         p.drawLine(int(r.left()), int(r.top()), int(r.left() + bl), int(r.top()))
@@ -861,13 +861,13 @@ class CorrectionDialog(QWidget):
 
         title = QLabel("◈ PERSONAL LEXICON // CORRECTION")
         title.setStyleSheet(
-            "color: #22d3ee; font-family: Consolas; font-weight: bold; font-size: 13px; background: transparent;"
+            "color: #FAFAFA; font-family: Consolas; font-weight: bold; font-size: 13px; background: transparent;"
         )
         root.addWidget(title)
 
         hint = QLabel("Teach N.O.V.A. the preferred spelling or name. Sent only to your local Hub.")
         hint.setWordWrap(True)
-        hint.setStyleSheet("color: #94a3b8; font-family: 'Segoe UI'; font-size: 11px; background: transparent;")
+        hint.setStyleSheet("color: #A1A1AA; font-family: 'Segoe UI'; font-size: 11px; background: transparent;")
         root.addWidget(hint)
 
         self.wrong_input = QLineEdit()
@@ -875,10 +875,10 @@ class CorrectionDialog(QWidget):
         self.correct_input = QLineEdit()
         self.correct_input.setPlaceholderText("Preferred term")
         input_style = (
-            "QLineEdit { background: rgba(4, 10, 22, 235); color: #f8fafc; "
-            "border: 1px solid rgba(34, 211, 238, 120); border-radius: 6px; "
+            "QLineEdit { background: #000000; color: #FAFAFA; "
+            "border: 1px solid #262626; border-radius: 6px; "
             "padding: 7px 10px; font-family: 'Segoe UI'; font-size: 13px; }"
-            "QLineEdit:focus { border: 2px solid #22d3ee; }"
+            "QLineEdit:focus { border: 2px solid #FFFFFF; }"
         )
         for field in (self.wrong_input, self.correct_input):
             field.setStyleSheet(input_style)
@@ -887,7 +887,7 @@ class CorrectionDialog(QWidget):
             root.addWidget(field)
 
         self.error_lbl = QLabel("")
-        self.error_lbl.setStyleSheet("color: #fda4af; font-family: Consolas; font-size: 11px; background: transparent;")
+        self.error_lbl.setStyleSheet("color: #EF4444; font-family: Consolas; font-size: 11px; background: transparent;")
         self.error_lbl.hide()
         root.addWidget(self.error_lbl)
 
@@ -912,12 +912,12 @@ class CorrectionDialog(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
         gradient = QLinearGradient(r.topLeft(), r.bottomRight())
-        gradient.setColorAt(0.0, QColor(9, 18, 36, 246))
-        gradient.setColorAt(1.0, QColor(5, 10, 22, 246))
+        gradient.setColorAt(0.0, QColor(12, 12, 12, 248))
+        gradient.setColorAt(1.0, QColor(0, 0, 0, 248))
         p.setBrush(QBrush(gradient))
-        p.setPen(QPen(QColor(34, 211, 238, 180), 1.5))
+        p.setPen(QPen(QColor("#262626"), 1.5))
         p.drawRoundedRect(r, 14, 14)
-        p.setPen(QPen(QColor("#38bdf8"), 2.5))
+        p.setPen(QPen(QColor("#FAFAFA"), 2.0))
         bl = 14
         p.drawLine(int(r.left()), int(r.top() + bl), int(r.left()), int(r.top()))
         p.drawLine(int(r.left()), int(r.top()), int(r.left() + bl), int(r.top()))
@@ -1025,11 +1025,11 @@ class OrbCanvas(QWidget):
         peek_side = str(getattr(owner, "_peek_side", "right"))
         eye_gaze_x = (-5.5 if peek_side == "right" else 5.5) if abs(tilt) > 2.0 else 0.0
         if abs(tilt) > 0.25:
-            # Lean from the screen-edge torso pivot (right edge -> -40 deg = 135-deg incline toward user)
-            p.translate(cx, cy + 40.0)
+            # Lean from center-torso pivot with 0.84 scale so rotated antennas never clip OrbCanvas bounds
+            p.translate(cx, cy + 16.0)
             p.rotate(tilt)
-            p.scale(0.92, 0.92)
-            p.translate(-cx, -(cy + 40.0))
+            p.scale(0.84, 0.84)
+            p.translate(-cx, -(cy + 16.0))
 
         # 0. Soft radial cyan/state rim glow aura behind the robot
         aura = QRadialGradient(QPointF(cx, cy + 16), 86)
@@ -1152,12 +1152,12 @@ class OrbCanvas(QWidget):
 
 
 def _make_button_icon(attr: str) -> QIcon:
-    """Tiny crisp line icon per HUD control (text labels remain unchanged)."""
+    """Tiny crisp monochrome line icon per HUD control matching the Next.js Command Deck."""
     pm = QPixmap(32, 32)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    pen = QPen(QColor("#9fe8ff"), 2.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    pen = QPen(QColor("#FAFAFA"), 2.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
     p.setPen(pen)
     p.setBrush(Qt.BrushStyle.NoBrush)
     if attr == "btn_sys":
@@ -1316,8 +1316,8 @@ class NovaOrbitalCompanion(QWidget):
         self.title_lbl = QLabel("◈ N.O.V.A. // v5")
         self.title_lbl.setFixedHeight(16)
         self.title_lbl.setStyleSheet(
-            "color: #22d3ee; font-family: Consolas; font-weight: bold; font-size: 9px; "
-            "background: rgba(5, 12, 25, 200); border: 1px solid rgba(34, 211, 238, 120); "
+            "color: #FAFAFA; font-family: Consolas; font-weight: bold; font-size: 9px; "
+            "background: rgba(10, 10, 10, 238); border: 1px solid #262626; "
             "border-radius: 7px; padding: 0px 6px;"
         )
         self.title_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -1325,8 +1325,8 @@ class NovaOrbitalCompanion(QWidget):
         self.status_lbl.setFixedHeight(16)
         self.status_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.status_lbl.setStyleSheet(
-            "color: #f59e0b; font-family: Consolas; font-weight: bold; font-size: 8.5px; "
-            "background: rgba(5, 12, 25, 200); border: 1px solid rgba(245, 158, 11, 140); "
+            "color: #A1A1AA; font-family: Consolas; font-weight: bold; font-size: 8.5px; "
+            "background: rgba(10, 10, 10, 238); border: 1px solid #262626; "
             "border-radius: 7px; padding: 0px 6px;"
         )
         self.status_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -1371,8 +1371,8 @@ class NovaOrbitalCompanion(QWidget):
         self.footer_lbl.setFixedHeight(14)
         self.footer_lbl.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter)
         self.footer_lbl.setStyleSheet(
-            "color: #cbd5e1; font-family: Consolas; font-size: 8px; "
-            "background: rgba(5, 12, 25, 190); border: 1px solid rgba(34, 211, 238, 80); "
+            "color: #A1A1AA; font-family: Consolas; font-size: 8px; "
+            "background: rgba(10, 10, 10, 232); border: 1px solid #262626; "
             "border-radius: 6px; padding: 0px 6px;"
         )
         self.footer_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -1388,8 +1388,8 @@ class NovaOrbitalCompanion(QWidget):
         self.toast_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.toast_lbl.setWordWrap(False)
         self.toast_lbl.setStyleSheet(
-            "QLabel { background: rgba(5, 15, 30, 245); color: #e0f7ff; "
-            "border: 1px solid #22d3ee; border-radius: 6px; padding: 1px 7px; "
+            "QLabel { background: rgba(10, 10, 10, 245); color: #FAFAFA; "
+            "border: 1px solid #525252; border-radius: 6px; padding: 1px 7px; "
             "font-family: Consolas; font-size: 8px; font-weight: bold; }"
         )
         self.toast_lbl.hide()
@@ -1450,16 +1450,17 @@ class NovaOrbitalCompanion(QWidget):
         return pm
 
     def _init_orbital_nodes(self):
-        # Restored original pill/capsule button styling: dark navy fill,
-        # bright cyan glowing outline, crisp white uppercase bold label.
+        # Monochrome AgentWatch Command Deck capsule button styling matching web/:
+        # #0A0A0A fill, #262626 crisp border, #FAFAFA bold label; #141414+#FFFFFF on hover;
+        # high-contrast #FFFFFF+#000000 when pressed.
         self._button_style = (
-            "QPushButton { background-color: rgba(6, 14, 30, 240); color: #f0f9ff; "
-            "border: 1.4px solid #22d3ee; border-radius: 13px; font-family: Consolas; "
+            "QPushButton { background-color: rgba(10, 10, 10, 242); color: #FAFAFA; "
+            "border: 1.2px solid #262626; border-radius: 13px; font-family: Consolas; "
             "font-size: 8.5px; font-weight: bold; padding: 1px 3px; }"
-            "QPushButton:hover { background-color: rgba(8, 145, 178, 240); border-color: #67e8f9; color: #ffffff; }"
-            "QPushButton:pressed { background-color: #155e75; border-color: #cffafe; }"
-            "QPushButton:focus { border: 2px solid #f8fafc; background-color: rgba(14, 116, 144, 230); }"
-            "QPushButton:disabled { color: #64748b; border-color: #334155; background-color: rgba(8, 18, 36, 140); }"
+            "QPushButton:hover { background-color: rgba(20, 20, 20, 248); border-color: #FFFFFF; color: #FFFFFF; }"
+            "QPushButton:pressed { background-color: #FFFFFF; border-color: #FFFFFF; color: #000000; }"
+            "QPushButton:focus { border: 1.8px solid #FFFFFF; background-color: rgba(20, 20, 20, 245); }"
+            "QPushButton:disabled { color: #525252; border-color: #1A1A1A; background-color: rgba(10, 10, 10, 160); }"
         )
         tooltips = {
             "SYS": "Stream system audio (loopback) to the Neural Hub",
@@ -1736,10 +1737,10 @@ class NovaOrbitalCompanion(QWidget):
         if not text:
             return
         colors = {
-            "warn": ("rgba(30, 22, 4, 246)", "#f59e0b", "#ffe8b8"),
-            "error": ("rgba(34, 8, 16, 246)", "#fb7185", "#ffe1e8"),
-            "ok": ("rgba(4, 26, 20, 246)", "#34d399", "#d1fae5"),
-            "info": ("rgba(5, 15, 30, 246)", "#22d3ee", "#e0f7ff"),
+            "warn": ("rgba(10, 10, 10, 248)", "#A1A1AA", "#FAFAFA"),
+            "error": ("rgba(16, 6, 8, 248)", "#EF4444", "#FCA5A5"),
+            "ok": ("rgba(10, 10, 10, 248)", "#FFFFFF", "#FAFAFA"),
+            "info": ("rgba(10, 10, 10, 248)", "#525252", "#FAFAFA"),
         }
         bg, border, fg = colors.get(kind, colors["info"])
         if len(text) > 62:
@@ -1769,8 +1770,8 @@ class NovaOrbitalCompanion(QWidget):
         self.toast_lbl.hide()
         if hasattr(self, "footer_lbl"):
             self.footer_lbl.setStyleSheet(
-                "color: #cbd5e1; font-family: Consolas; font-size: 8px; "
-                "background: rgba(5, 12, 25, 190); border: 1px solid rgba(34, 211, 238, 80); "
+                "color: #A1A1AA; font-family: Consolas; font-size: 8px; "
+                "background: rgba(10, 10, 10, 232); border: 1px solid #262626; "
                 "border-radius: 6px; padding: 0px 6px;"
             )
             self.footer_lbl.setVisible(not (self._sleeping and self._idle_hide_enabled()))
@@ -1778,9 +1779,10 @@ class NovaOrbitalCompanion(QWidget):
 
     def _set_status_badge(self, text: str, color: str) -> None:
         self.status_lbl.setText(text)
+        border = "#525252" if color == "#FAFAFA" else color
         self.status_lbl.setStyleSheet(
             f"color: {color}; font-family: Consolas; font-weight: bold; font-size: 8.5px; "
-            f"background: rgba(5, 12, 25, 200); border: 1px solid {color}; "
+            f"background: rgba(10, 10, 10, 238); border: 1px solid {border}; "
             "border-radius: 7px; padding: 0px 6px;"
         )
         if self.isVisible():
@@ -2452,7 +2454,7 @@ class NovaOrbitalCompanion(QWidget):
         self.online = bool(ok)
         self._link_label = str(label or "")
         if ok:
-            self._set_status_badge("● ONLINE", "#22c55e")
+            self._set_status_badge("● ONLINE", "#FAFAFA")
             if not self._was_online:
                 self.show_toast("NEURAL LINK ONLINE", "ok", 1800)
             self._was_online = True
@@ -2461,12 +2463,12 @@ class NovaOrbitalCompanion(QWidget):
         else:
             upper = self._link_label.upper()
             if "AUTH" in upper:
-                self._set_status_badge("● AUTH ERROR", "#fb7185")
+                self._set_status_badge("● AUTH ERROR", "#EF4444")
                 if not self._auth_toast_shown:
                     self._auth_toast_shown = True
                     self.show_toast("AUTH REQUIRED — check NOVA_ACCESS_TOKEN", "error", 4200)
             else:
-                self._set_status_badge("● OFFLINE", "#f59e0b")
+                self._set_status_badge("● OFFLINE", "#A1A1AA")
                 if not self._offline_toast_shown:
                     self._offline_toast_shown = True
                     self.show_toast("HUB OFFLINE — reconnecting in background", "warn", 2600)
@@ -2596,7 +2598,9 @@ class NovaOrbitalCompanion(QWidget):
 
     def enterEvent(self, event):
         del event
-        self._restore_full_window()
+        # Hover never opens hidden buttons while idle; only keeps open buttons alive if already awake.
+        if not self._sleeping:
+            self._idle_started = time.monotonic()
 
     def leaveEvent(self, event):
         del event
@@ -2660,14 +2664,11 @@ class NovaOrbitalCompanion(QWidget):
         }.get(state, 26.0)
         self.ring_angle = (self.ring_angle + dt * ring_speed) % 360.0
 
-        hover_zone = self._robot_screen_rect() if self._sleeping else self.frameGeometry()
         current_mouse = QCursor.pos()
+        hovering_open_ui = (not self._sleeping) and self.frameGeometry().contains(current_mouse)
         if current_mouse != self._last_mouse_pos:
             self._last_mouse_pos = current_mouse
-            # Wake when pointer hovers onto the peeking robot / HUD controls.
-            if self._sleeping and hover_zone.contains(current_mouse):
-                self._wake_controls()
-            elif not self._sleeping and hover_zone.contains(current_mouse):
+            if hovering_open_ui:
                 self._idle_started = now
 
         active_conditions = (
@@ -2677,7 +2678,7 @@ class NovaOrbitalCompanion(QWidget):
             or self.drag_offset is not None
             or self.card.isVisible()
             or self.correction_dialog.isVisible()
-            or hover_zone.contains(current_mouse)
+            or hovering_open_ui
         )
         if active_conditions:
             if self._sleeping or self._peek_active:
@@ -2686,14 +2687,12 @@ class NovaOrbitalCompanion(QWidget):
             if not self._sleeping:
                 self._enter_sleep_mode()
 
-        # Playful hide-and-seek glide + gentle 135-deg nod at the screen edge while idle
+        # Steady 135-deg inclined edge hide-and-seek (no back-and-forth sway)
         if self._sleeping and self._edge_peek_enabled() and self.drag_offset is None:
             screen = self._screen_for_window() or QApplication.primaryScreen()
             if screen is not None:
-                sway = int(round((math.sin(self.phase * 0.55) + 1.0) * 5.0))
-                target = self._compute_edge_peek_target(screen.availableGeometry(), sway_px=sway)
-                nod = math.sin(self.phase * 0.85) * 4.0
-                self.peek_tilt = (-PEEK_INCLINE_DEG if self._peek_side == "right" else PEEK_INCLINE_DEG) + nod
+                target = self._compute_edge_peek_target(screen.availableGeometry(), sway_px=0)
+                self.peek_tilt = -PEEK_INCLINE_DEG if self._peek_side == "right" else PEEK_INCLINE_DEG
                 self._peek_target_position = target
                 step = max(1, int(round(360 * dt)))
                 dx = target.x() - self.x()
@@ -2721,17 +2720,14 @@ class NovaOrbitalCompanion(QWidget):
 
         self.orb.update()
 
-    # -- mouse drag (panel + orb; buttons keep their own clicks) ---------------
+    # -- mouse drag / click-to-open (panel + orb; buttons keep their own clicks) --
     def mousePressEvent(self, event):
-        self._restore_full_window()
         if event.button() == Qt.MouseButton.LeftButton:
             self.drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             self._press_pt = event.globalPosition().toPoint()
             self._sync_clock_state()
 
     def mouseMoveEvent(self, event):
-        if self._peek_active or self._sleeping or self.windowOpacity() < 1.0:
-            self._restore_full_window()
         if self.drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
             target = self._clamp_to_available_geometry(event.globalPosition().toPoint() - self.drag_offset)
             self._move_clamped(target)
@@ -2741,10 +2737,13 @@ class NovaOrbitalCompanion(QWidget):
             moved = (event.globalPosition().toPoint() - self._press_pt).manhattanLength()
             self.drag_offset = None
             if moved < 6:
+                # Clicking the peeking robot opens its capsule icons.
+                self._last_state_toggle = 0.0
                 self._restore_full_window()
             else:
                 self._snap_to_nearest_edge()
-                self.show_toast("Position snapped and saved", "info", 1200)
+                if not self._sleeping:
+                    self.show_toast("Position snapped and saved", "info", 1200)
             self._sync_clock_state()
 
     def closeEvent(self, event):
