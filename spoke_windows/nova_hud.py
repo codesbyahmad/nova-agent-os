@@ -134,7 +134,8 @@ CARD_WIDTH = 420
 CARD_HEIGHT = 280
 DOCK_MARGIN = 16
 PEEK_IDLE_SECONDS = 5.0
-PEEK_VISIBLE_WIDTH = 176  # Minimum clickable robot/edge strip kept inside availableGeometry()
+PEEK_VISIBLE_WIDTH = 204  # Clickable strip kept inside availableGeometry() (left col + full 124px robot)
+SLEEP_DEBOUNCE_SECONDS = 0.85  # Hysteresis to prevent rapid idle/wake bouncing
 APPROVAL_TIMEOUT_SECONDS = 30.0
 
 # Global hotkey (opt-in via NOVA_ENABLE_GLOBAL_HOTKEY=1)
@@ -1231,6 +1232,7 @@ class NovaOrbitalCompanion(QWidget):
         self._last_tick = time.monotonic()
         self._peek_active = False
         self._sleeping = False
+        self._last_state_toggle = 0.0
         self._clamping_move = False
         self._window_screen_bound = False
         self._peek_base_position = QPoint()
@@ -1499,8 +1501,14 @@ class NovaOrbitalCompanion(QWidget):
         self.card.cancel_btn.clicked.connect(self.reject_pending_command)
 
     def _apply_mask(self):
-        """Composite click-through mask covering only floating robot, buttons, and pills."""
-        if os.environ.get("NOVA_HUD_DISABLE_MASK", "").strip() == "1":
+        """Composite click-through mask covering only floating robot, buttons, and pills.
+
+        On Windows live desktops (e.g. 250% DPI) with edge-peek enabled, Qt's layered
+        WA_TranslucentBackground already handles per-pixel alpha transparency and
+        click-through without GDI QRegion fractional-DPI border clipping.
+        """
+        disable_mask = os.environ.get("NOVA_HUD_DISABLE_MASK", "").strip() == "1"
+        if disable_mask or (not self._platform_is_offscreen() and self._edge_peek_enabled()):
             self.clearMask()
             return
         region = QRegion()
@@ -1565,11 +1573,11 @@ class NovaOrbitalCompanion(QWidget):
         return os.environ.get("NOVA_HUD_EDGE_PEEK", "1").strip() != "0"
 
     def _compute_edge_peek_target(self, geo) -> QPoint:
-        """Slide toward nearest horizontal edge while keeping PEEK_VISIBLE_WIDTH on-screen."""
+        """Slide noticeably toward nearest horizontal edge while keeping PEEK_VISIBLE_WIDTH clickable on-screen."""
         base = self._clamp_to_available_geometry(
             self._peek_base_position if not self._peek_base_position.isNull() else self.pos()
         )
-        visible_strip = min(self.width(), max(120, PEEK_VISIBLE_WIDTH))
+        visible_strip = min(self.width(), max(140, PEEK_VISIBLE_WIDTH))
         max_overhang = max(0, self.width() - visible_strip)
         left_dist = abs(base.x() - geo.left())
         right_dist = abs((base.x() + self.width()) - (geo.right() + 1))
@@ -1581,42 +1589,58 @@ class NovaOrbitalCompanion(QWidget):
         return QPoint(target_x, target_y)
 
     def _enter_sleep_mode(self) -> None:
-        """Gentle idle dim + optional bounded edge-peek (never hides robot off-screen)."""
+        """Opacity-only gentle idle dim + bounded edge-peek (never hides or clips controls)."""
         if self._sleeping:
             return
+        now = time.monotonic()
+        if self._last_state_toggle and (now - self._last_state_toggle) < SLEEP_DEBOUNCE_SECONDS:
+            return
+        self._last_state_toggle = now
         screen = self._screen_for_window() or QApplication.primaryScreen()
         self._peek_base_position = self._clamp_to_available_geometry(self.pos(), screen)
         self._sleeping = True
         self._peek_active = True
-        self._set_controls_visible(True)
-        self.setWindowOpacity(0.78)
+        self.setWindowOpacity(0.86)
         if self._edge_peek_enabled() and screen is not None:
             self._peek_target_position = self._compute_edge_peek_target(screen.availableGeometry())
         else:
             self._peek_target_position = QPoint(self._peek_base_position)
+        _log_hud_debug(
+            f"EDGE_PEEK_ENTER pid={os.getpid()} base=({self._peek_base_position.x()},{self._peek_base_position.y()}) "
+            f"target=({self._peek_target_position.x()},{self._peek_target_position.y()}) "
+            f"edge_peek={self._edge_peek_enabled()} opacity={self.windowOpacity():.2f}"
+        )
         self._sync_clock_state()
         self.orb.update()
 
     def _wake_controls(self) -> None:
-        """Restore full on-screen position and crisp 1.0 opacity on hover, click, or activity."""
+        """Restore crisp 1.0 opacity and full docked position with hysteresis debounce."""
         changed = self._sleeping or self._peek_active
+        now = time.monotonic()
+        if changed and self._last_state_toggle and (now - self._last_state_toggle) < SLEEP_DEBOUNCE_SECONDS:
+            return
         self._sleeping = False
         self._peek_active = False
         self.setWindowOpacity(1.0)
-        if changed and not self._peek_base_position.isNull():
-            restored = self._clamp_to_available_geometry(self._peek_base_position)
-            self._move_clamped(restored)
-            self._peek_base_position = QPoint(restored)
-            self._peek_target_position = QPoint(restored)
-        self._idle_started = time.monotonic()
+        if changed:
+            self._last_state_toggle = now
+            if not self._peek_base_position.isNull():
+                restored = self._clamp_to_available_geometry(self._peek_base_position)
+                self._move_clamped(restored)
+                self._peek_base_position = QPoint(restored)
+                self._peek_target_position = QPoint(restored)
+            _log_hud_debug(
+                f"EDGE_PEEK_WAKE pid={os.getpid()} pos=({self.x()},{self.y()}) opacity={self.windowOpacity():.2f}"
+            )
+        self._idle_started = now
         self._last_mouse_pos = QCursor.pos()
         if changed:
-            self._set_controls_visible(True)
+            self._ensure_topmost()
             self._sync_clock_state()
             self.orb.update()
 
     def _ensure_topmost(self) -> None:
-        """Keep Frameless + WindowStaysOnTopHint + Tool pinned across focus changes."""
+        """Keep Frameless + WindowStaysOnTopHint + Tool pinned across focus changes without stealing focus."""
         required = (
             Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
         )
@@ -1625,13 +1649,23 @@ class NovaOrbitalCompanion(QWidget):
             self.setWindowFlags(required)
             if was_visible:
                 self.show()
+        if not self._sleeping:
+            self._ensure_on_screen()
         if self.isVisible():
-            self.raise_()
+            if sys.platform == "win32" and not self._platform_is_offscreen():
+                try:
+                    # HWND_TOPMOST=-1, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE (0x0013)
+                    ctypes.windll.user32.SetWindowPos(int(self.winId()), -1, 0, 0, 0, 0, 0x0013)
+                except Exception:
+                    self.raise_()
+            else:
+                self.raise_()
 
     def focusOutEvent(self, event):
         super().focusOutEvent(event)
-        if not self.card.isVisible() and not self.correction_dialog.isVisible():
-            QTimer.singleShot(120, self._ensure_topmost)
+        _log_hud_debug(
+            f"FOCUS_OUT pid={os.getpid()} visible={self.isVisible()} pos=({self.x()},{self.y()}) sleeping={self._sleeping}"
+        )
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1733,6 +1767,7 @@ class NovaOrbitalCompanion(QWidget):
 
     def hideEvent(self, event):
         super().hideEvent(event)
+        self._log_geometry("hideEvent")
         self.clock.stop()
 
     def paintEvent(self, event):

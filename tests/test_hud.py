@@ -252,7 +252,7 @@ def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, qapp):
     hud._enter_sleep_mode()
     qapp.processEvents()
     assert hud._sleeping is True
-    assert hud.windowOpacity() == pytest.approx(0.78, abs=0.01)
+    assert hud.windowOpacity() == pytest.approx(0.86, abs=0.01)
     assert hud.orb.isVisible() is True
     assert hud.title_lbl.isVisible() is True
     assert hud.status_lbl.isVisible() is True
@@ -262,7 +262,8 @@ def test_hud_sleep_wake_dims_softly_and_stays_visible(hud, qapp):
     assert hud.mask().contains(orb_center) is True
     assert hud.mask().contains(btn_center) is True
 
-    # Wake on hover/hazard alert: crisp full opacity restored.
+    # Wake on hover/hazard alert: crisp full opacity restored (reset debounce in unit test).
+    hud._last_state_toggle = 0.0
     hud.on_fault("Acoustic hazard detected")
     qapp.processEvents()
     assert hud._sleeping is False
@@ -277,25 +278,44 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud._dock_to_screen()
     base = hud.pos()
 
-    # Edge-peek enabled: target slides slightly toward nearest edge, keeping >= PEEK_VISIBLE_WIDTH on-screen.
+    # Edge-peek enabled: slides noticeably toward nearest edge while keeping >= PEEK_VISIBLE_WIDTH on-screen.
     monkeypatch.setenv("NOVA_HUD_EDGE_PEEK", "1")
     target = hud._compute_edge_peek_target(geo)
     visible_on_right = (geo.right() + 1) - target.x()
     assert visible_on_right >= hud_mod.PEEK_VISIBLE_WIDTH
+    assert target.x() - base.x() >= 60  # noticeable tuck toward edge beyond DOCK_MARGIN
     assert target.x() >= geo.left() - (hud.width() - hud_mod.PEEK_VISIBLE_WIDTH)
     assert target.y() >= geo.top() and target.y() + hud.height() <= geo.bottom() + 1
 
-    # Wake restores the exact full base position and opacity.
+    # On live non-offscreen desktop with edge-peek enabled, clearMask() avoids 250% DPI QRegion clipping.
+    monkeypatch.setattr(hud, "_platform_is_offscreen", lambda: False)
+    hud._apply_mask()
+    assert hud.mask().isEmpty() is True
+    monkeypatch.setattr(hud, "_platform_is_offscreen", lambda: True)
+    hud._apply_mask()
+    assert hud.mask().isEmpty() is False
+
+    # Immediate wake right after sleep is debounced so rapid ticks cannot bounce visibility.
+    hud._last_state_toggle = 0.0
     hud._enter_sleep_mode()
+    assert hud._sleeping is True
     hud._move_clamped(target)
     hud._wake_controls()
+    assert hud._sleeping is True
+
+    # Once debounce window passes, wake restores exact base position and 1.0 opacity.
+    hud._last_state_toggle = 0.0
+    hud._wake_controls()
+    assert hud._sleeping is False
     assert hud.pos() == base
     assert hud.windowOpacity() == 1.0
 
     # Opt-out disables sliding while keeping soft dim.
     monkeypatch.setenv("NOVA_HUD_EDGE_PEEK", "0")
+    hud._last_state_toggle = 0.0
     hud._enter_sleep_mode()
     assert hud._peek_target_position == base
+    hud._last_state_toggle = 0.0
     hud._wake_controls()
 
 
