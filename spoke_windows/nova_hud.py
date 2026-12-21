@@ -134,8 +134,9 @@ CARD_WIDTH = 420
 CARD_HEIGHT = 280
 DOCK_MARGIN = 16
 PEEK_IDLE_SECONDS = 4.0
-PEEK_VISIBLE_WIDTH = 74  # Deep hide-and-seek: hide body into bezel, tilted 135-deg peeking head stays on-screen
+PEEK_VISIBLE_WIDTH = 96  # Keeps tilted 135-deg head AND chest green power LED clickable inside screen
 PEEK_INCLINE_DEG = 40.0  # -40 deg tilt on right edge = 135-deg incline leaning toward user
+CHEST_LED_HIT_RADIUS = 16.0  # Logical px hit radius around chest Neural Link LED
 IDLE_DIM_OPACITY = 1.0  # Robot stays crisp 1.00 opacity; buttons/icons hide instead
 IDLE_HIDE_OPACITY = 1.0
 SLEEP_DEBOUNCE_SECONDS = 0.20  # Short hysteresis so hide/peek triggers promptly without bounce
@@ -1239,6 +1240,7 @@ class NovaOrbitalCompanion(QWidget):
         self.patrol_vy = -0.6
         self.drag_offset: Optional[QPoint] = None
         self._press_pt = QPoint()
+        self._press_local = QPointF()
         self._idle_started = time.monotonic()
         self._last_mouse_pos = QCursor.pos()
         self._last_tick = time.monotonic()
@@ -2725,11 +2727,40 @@ class NovaOrbitalCompanion(QWidget):
 
         self.orb.update()
 
-    # -- mouse drag / single-click open vs double-click pick-and-drop ---------
+    # -- mouse drag / chest green LED click-to-open -------------------------
+    def _chest_led_center_in_hud(self) -> QPointF:
+        """Compute current center of the chest Neural Link LED in HUD widget coordinates."""
+        bob = math.sin(self.phase) * 4.5
+        cx = ORB_REF_WIDTH / 2.0
+        cy = 90.0 + bob
+        body_y = cy + 48.0 - bob * 0.35
+        px, py = cx, body_y + 22.0
+        tilt = float(getattr(self, "peek_tilt", 0.0))
+        if abs(tilt) > 0.25:
+            piv_x, piv_y = cx, cy + 16.0
+            dx, dy = px - piv_x, py - piv_y
+            rad = math.radians(tilt)
+            rx = (dx * math.cos(rad) - dy * math.sin(rad)) * 0.84
+            ry = (dx * math.sin(rad) + dy * math.cos(rad)) * 0.84
+            px, py = piv_x + rx, piv_y + ry
+        orb = getattr(self, "orb", None)
+        if orb is None:
+            return QPointF(self.width() / 2.0, self.height() * 0.65)
+        scale = min(orb.width() / ORB_REF_WIDTH, orb.height() / ORB_REF_HEIGHT)
+        lx = orb.x() + orb.width() / 2.0 + (px - ORB_REF_WIDTH / 2.0) * scale
+        ly = orb.y() + orb.height() / 2.0 + (py - ORB_REF_HEIGHT / 2.0) * scale
+        return QPointF(lx, ly)
+
+    def _is_chest_led_hit(self, local_pt: QPointF) -> bool:
+        center = self._chest_led_center_in_hud()
+        dx = float(local_pt.x()) - center.x()
+        dy = float(local_pt.y()) - center.y()
+        return (dx * dx + dy * dy) <= (CHEST_LED_HIT_RADIUS * CHEST_LED_HIT_RADIUS)
+
     def _on_single_click(self) -> None:
         if self._double_click_drag or self.drag_offset is not None:
             return
-        if self._sleeping or self._peek_active:
+        if (self._sleeping or self._peek_active) and self._is_chest_led_hit(self._press_local):
             self._last_state_toggle = 0.0
             self._restore_full_window()
 
@@ -2737,11 +2768,12 @@ class NovaOrbitalCompanion(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             self._press_pt = event.globalPosition().toPoint()
+            self._press_local = QPointF(event.position())
             self._sync_clock_state()
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            # Cancel any pending single-click wake so double-click + drag moves freely without opening icons.
+            # Cancel any pending chest click so double-click + drag moves freely without opening icons.
             self._single_click_timer.stop()
             self._double_click_drag = True
             self.drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
@@ -2768,8 +2800,9 @@ class NovaOrbitalCompanion(QWidget):
                     if self._sleeping:
                         self._idle_started = time.monotonic()
             elif moved < 6:
-                if self._sleeping or self._peek_active:
-                    # Wait past the double-click window before opening icons.
+                # Only single-clicking the chest green light opens the icons!
+                if (self._sleeping or self._peek_active) and self._is_chest_led_hit(event.position()):
+                    self._press_local = QPointF(event.position())
                     self._single_click_timer.start()
             else:
                 self._single_click_timer.stop()

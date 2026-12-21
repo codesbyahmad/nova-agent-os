@@ -297,7 +297,7 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     target = hud._compute_edge_peek_target(geo, sway_px=0)
     orb_screen_left = target.x() + hud.orb.x()
     orb_visible_on_right = (geo.right() + 1) - orb_screen_left
-    assert 60 <= orb_visible_on_right <= hud_mod.PEEK_VISIBLE_WIDTH  # Deep tuck leaving 135-deg head on-screen
+    assert 80 <= orb_visible_on_right <= hud_mod.PEEK_VISIBLE_WIDTH  # Head + chest green LED stay on-screen
     assert target.y() >= geo.top() and target.y() + hud.height() <= geo.bottom() + 1
 
     # On live non-offscreen desktop, clearMask() avoids 250% DPI QRegion clipping.
@@ -308,7 +308,9 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud._apply_mask()
     assert hud.mask().isEmpty() is False
 
-    # Hover while sleeping stays steady at edge; explicit click opens all buttons back at base pos!
+    # Sleep at edge: chest LED remains inside geo, clicking helmet or double-clicking must NOT open icons!
+    import time
+
     hud._last_state_toggle = 0.0
     hud._enter_sleep_mode()
     assert hud._sleeping is True
@@ -320,13 +322,25 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     hud.enterEvent(None)
     assert hud._sleeping is True
 
-    # Double-click + drag moves the robot WITHOUT opening icons!
-    import time
+    led_pt = hud._chest_led_center_in_hud()
+    screen_led_x = target.x() + led_pt.x()
+    assert geo.left() + 6 <= screen_led_x <= geo.right() - 6  # Green light is clickable on screen!
 
-    click_pt = QPointF(hud.orb.geometry().center())
-    press = QMouseEvent(QMouseEvent.Type.MouseButtonPress, click_pt, hud.mapToGlobal(click_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
-    release = QMouseEvent(QMouseEvent.Type.MouseButtonRelease, click_pt, hud.mapToGlobal(click_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
-    dbl = QMouseEvent(QMouseEvent.Type.MouseButtonDblClick, click_pt, hud.mapToGlobal(click_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    # Single click on helmet/visor (far from chest green LED) must NOT open icons!
+    head_pt = QPointF(hud.orb.x() + hud.orb.width() * 0.4, hud.orb.y() + 24.0)
+    h_press = QMouseEvent(QMouseEvent.Type.MouseButtonPress, head_pt, hud.mapToGlobal(head_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    h_rel = QMouseEvent(QMouseEvent.Type.MouseButtonRelease, head_pt, hud.mapToGlobal(head_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    hud.mousePressEvent(h_press)
+    hud.mouseReleaseEvent(h_rel)
+    time.sleep(0.28)
+    qapp.processEvents()
+    assert hud._sleeping is True
+    assert hud.btn_sys.isVisible() is False
+
+    # Double click on chest LED must NOT open icons either (supports pick & drop)!
+    press = QMouseEvent(QMouseEvent.Type.MouseButtonPress, led_pt, hud.mapToGlobal(led_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    release = QMouseEvent(QMouseEvent.Type.MouseButtonRelease, led_pt, hud.mapToGlobal(led_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    dbl = QMouseEvent(QMouseEvent.Type.MouseButtonDblClick, led_pt, hud.mapToGlobal(led_pt), Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
     hud.mousePressEvent(press)
     hud.mouseReleaseEvent(release)
     hud.mouseDoubleClickEvent(dbl)
@@ -336,7 +350,7 @@ def test_hud_bounded_edge_peek_keeps_robot_strip_on_screen(hud, hud_mod, qapp, m
     assert hud._sleeping is True
     assert hud.btn_sys.isVisible() is False
 
-    # Single click opens all buttons back at base pos after the double-click guard timer.
+    # Single click directly on chest green light opens all buttons back at base pos!
     hud.mousePressEvent(press)
     hud.mouseReleaseEvent(release)
     time.sleep(0.28)
