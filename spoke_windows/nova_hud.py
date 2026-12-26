@@ -48,6 +48,7 @@ import json
 import math
 import msvcrt
 import os
+import random
 import sys
 import threading
 import time
@@ -56,10 +57,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections import deque
 from pathlib import Path
-from queue import Empty, Queue
-from typing import Any, Optional
+from queue import Empty, Full, Queue
+from typing import Optional
 
 from dotenv import load_dotenv
 from websockets.sync.client import connect as ws_connect
@@ -272,7 +272,8 @@ class HubLinkThread(QObject):
         self.url = url
         self._alive = True
         self._connected = False
-        self._tx_queue: Queue = Queue()
+        self._tx_queue: Queue = Queue(maxsize=256)
+        self._dropped_pcm_frames = 0
         self._ws = None
         self._thread: Optional[threading.Thread] = None
         self._state_lock = threading.Lock()
@@ -284,13 +285,46 @@ class HubLinkThread(QObject):
     def connected(self) -> bool:
         return self._connected
 
+    def _enqueue_tx(self, item, *, priority: bool = False) -> None:
+        try:
+            self._tx_queue.put_nowait(item)
+            return
+        except Full:
+            pass
+        # Drop oldest queued frame to bound memory & preserve low-latency audio/control sync.
+        try:
+            evicted = self._tx_queue.get_nowait()
+            if isinstance(evicted, (bytes, bytearray)):
+                self._dropped_pcm_frames += 1
+        except Empty:
+            pass
+        try:
+            self._tx_queue.put_nowait(item)
+        except Full:
+            if not priority:
+                self._dropped_pcm_frames += 1
+
+    def _flush_stale_pcm(self) -> None:
+        kept = []
+        while True:
+            try:
+                item = self._tx_queue.get_nowait()
+            except Empty:
+                break
+            if isinstance(item, str):
+                kept.append(item)
+            elif isinstance(item, (bytes, bytearray)):
+                self._dropped_pcm_frames += 1
+        for item in kept[-16:]:
+            self._enqueue_tx(item, priority=True)
+
     def send_control(self, obj: dict):
         if self._connected:
-            self._tx_queue.put(json.dumps(obj))
+            self._enqueue_tx(json.dumps(obj), priority=True)
 
     def send_pcm(self, data: bytes):
         if self._connected and data:
-            self._tx_queue.put(data)
+            self._enqueue_tx(data, priority=False)
 
     def start(self):
         with self._state_lock:
@@ -387,7 +421,7 @@ class HubLinkThread(QObject):
                         except Exception:
                             break
                     try:
-                        msg = ws.recv(timeout=0.2)
+                        msg = ws.recv(timeout=0.05)
                     except TimeoutError:
                         continue
                     except Exception:
@@ -410,6 +444,7 @@ class HubLinkThread(QObject):
                     self.link_status.emit(False, label)
                     self.state_update.emit("idle")
                 self._set_connected(False)
+                self._flush_stale_pcm()
                 if ws is not None:
                     try:
                         ws.close()
@@ -418,8 +453,9 @@ class HubLinkThread(QObject):
                 self._ws = None
                 if not self._alive:
                     break
-                # Sleep in small slices so shutdown() stays responsive.
-                deadline = time.monotonic() + backoff
+                # Sleep in small jittered slices so shutdown() stays responsive.
+                jittered = backoff * random.uniform(0.85, 1.15)
+                deadline = time.monotonic() + jittered
                 while self._alive and time.monotonic() < deadline:
                     time.sleep(0.1)
                 backoff = min(backoff * 1.8, self._max_backoff)
@@ -1640,6 +1676,8 @@ class NovaOrbitalCompanion(QWidget):
         """Hide icons/buttons on idle and tilt robot into 135-deg edge hide-and-seek."""
         if self._sleeping:
             return
+        if not self._edge_peek_enabled() and not self._idle_hide_enabled():
+            return
         now = time.monotonic()
         if self._last_state_toggle and (now - self._last_state_toggle) < SLEEP_DEBOUNCE_SECONDS:
             return
@@ -1647,7 +1685,7 @@ class NovaOrbitalCompanion(QWidget):
         screen = self._screen_for_window() or QApplication.primaryScreen()
         self._peek_base_position = self._clamp_to_available_geometry(self.pos(), screen)
         self._sleeping = True
-        self._peek_active = True
+        self._peek_active = self._edge_peek_enabled()
         if self._idle_hide_enabled():
             self._set_controls_visible(False)
         else:
@@ -1739,17 +1777,46 @@ class NovaOrbitalCompanion(QWidget):
             return
         self._ensure_on_screen()
 
+    # -- adaptive system light/dark theme helpers -----------------------------
+    def _is_light_theme(self) -> bool:
+        override = os.environ.get("NOVA_HUD_THEME", "auto").strip().lower()
+        if override == "light":
+            return True
+        if override == "dark":
+            return False
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                hints = app.styleHints()
+                scheme = hints.colorScheme() if hasattr(hints, "colorScheme") else None
+                if scheme is not None and hasattr(Qt, "ColorScheme"):
+                    if scheme == Qt.ColorScheme.Light:
+                        return True
+                    if scheme == Qt.ColorScheme.Dark:
+                        return False
+            except Exception:
+                pass
+        return False
+
     # -- status/toast helpers -------------------------------------------------
     def show_toast(self, msg: str, kind: str = "info", ms: int = 2800) -> None:
         text = str(msg or "").strip()
         if not text:
             return
-        colors = {
-            "warn": ("rgba(10, 10, 10, 248)", "#A1A1AA", "#FAFAFA"),
-            "error": ("rgba(16, 6, 8, 248)", "#EF4444", "#FCA5A5"),
-            "ok": ("rgba(10, 10, 10, 248)", "#FFFFFF", "#FAFAFA"),
-            "info": ("rgba(10, 10, 10, 248)", "#525252", "#FAFAFA"),
-        }
+        if self._is_light_theme():
+            colors = {
+                "warn": ("rgba(255, 251, 235, 248)", "#B45309", "#78350F"),
+                "error": ("rgba(255, 241, 242, 248)", "#BE123C", "#881337"),
+                "ok": ("rgba(240, 253, 244, 248)", "#15803D", "#14532D"),
+                "info": ("rgba(248, 250, 252, 248)", "#475569", "#0F172A"),
+            }
+        else:
+            colors = {
+                "warn": ("rgba(10, 10, 10, 248)", "#A1A1AA", "#FAFAFA"),
+                "error": ("rgba(16, 6, 8, 248)", "#EF4444", "#FCA5A5"),
+                "ok": ("rgba(10, 10, 10, 248)", "#FFFFFF", "#FAFAFA"),
+                "info": ("rgba(10, 10, 10, 248)", "#525252", "#FAFAFA"),
+            }
         bg, border, fg = colors.get(kind, colors["info"])
         if len(text) > 62:
             text = text[:59].rstrip() + "..."
@@ -1777,20 +1844,34 @@ class NovaOrbitalCompanion(QWidget):
     def _hide_toast(self) -> None:
         self.toast_lbl.hide()
         if hasattr(self, "footer_lbl"):
-            self.footer_lbl.setStyleSheet(
-                "color: #A1A1AA; font-family: Consolas; font-size: 8px; "
-                "background: rgba(10, 10, 10, 232); border: 1px solid #262626; "
-                "border-radius: 6px; padding: 0px 6px;"
-            )
+            if self._is_light_theme():
+                self.footer_lbl.setStyleSheet(
+                    "color: #334155; font-family: Consolas; font-size: 8px; "
+                    "background: rgba(248, 250, 252, 240); border: 1px solid #CBD5E1; "
+                    "border-radius: 6px; padding: 0px 6px;"
+                )
+            else:
+                self.footer_lbl.setStyleSheet(
+                    "color: #A1A1AA; font-family: Consolas; font-size: 8px; "
+                    "background: rgba(10, 10, 10, 232); border: 1px solid #262626; "
+                    "border-radius: 6px; padding: 0px 6px;"
+                )
             self.footer_lbl.setVisible(not (self._sleeping and self._idle_hide_enabled()))
         self._apply_mask()
 
     def _set_status_badge(self, text: str, color: str) -> None:
         self.status_lbl.setText(text)
-        border = "#525252" if color == "#FAFAFA" else color
+        if self._is_light_theme():
+            fg = "#0F172A" if color in ("#FAFAFA", "#FFFFFF") else color
+            border = "#94A3B8" if color in ("#FAFAFA", "#FFFFFF") else color
+            bg = "rgba(248, 250, 252, 242)"
+        else:
+            fg = color
+            border = "#525252" if color == "#FAFAFA" else color
+            bg = "rgba(10, 10, 10, 238)"
         self.status_lbl.setStyleSheet(
-            f"color: {color}; font-family: Consolas; font-weight: bold; font-size: 8.5px; "
-            f"background: rgba(10, 10, 10, 238); border: 1px solid {border}; "
+            f"color: {fg}; font-family: Consolas; font-weight: bold; font-size: 8.5px; "
+            f"background: {bg}; border: 1px solid {border}; "
             "border-radius: 7px; padding: 0px 6px;"
         )
         if self.isVisible():
@@ -2625,15 +2706,23 @@ class NovaOrbitalCompanion(QWidget):
             # Hidden windows stop animating entirely.
             self.clock.stop()
             return
+        peek_moving = (
+            self._peek_active
+            and self._edge_peek_enabled()
+            and not self._peek_target_position.isNull()
+            and self.pos() != self._peek_target_position
+        )
         busy = (
             self.state != "idle"
             or self.capture.active
             or self.patrol_mode
             or self.drag_offset is not None
-            or self._peek_active
+            or peek_moving
         )
         if busy:
             interval = 16
+        elif self._sleeping:
+            interval = 120
         elif not self.online:
             interval = 85
         else:
@@ -2711,6 +2800,8 @@ class NovaOrbitalCompanion(QWidget):
                 ny = target.y() if abs(dy) <= step else self.y() + (step if dy > 0 else -step)
                 if nx != self.x() or ny != self.y():
                     self._move_clamped(QPoint(nx, ny))
+                elif self._clock_interval_ms != 120:
+                    self._sync_clock_state()
 
         # Autonomous screen-border patrol physics when enabled
         if self.patrol_mode and self.drag_offset is None:

@@ -884,12 +884,24 @@ async def ws_audio_channel(
                         pcm_buffer.clear()
                         orch.mesh.touch(spoke.spoke_id, state=telemetry.robot_state)
                         await websocket.send_json({"type": "state", "state": telemetry.robot_state})
+                        await orch.mesh.broadcast(
+                            {"type": "core_state", "state": telemetry.robot_state, "source": spoke.spoke_id}
+                        )
                         await websocket.send_json({"type": "result", **telemetry.model_dump()})
                     except Exception as exc:
                         pcm_buffer.clear()
                         orch.mesh.touch(spoke.spoke_id, state="idle")
                         await websocket.send_json({"type": "state", "state": "idle"})
-                        await websocket.send_json({"type": "error", "detail": type(exc).__name__})
+                        await orch.mesh.broadcast(
+                            {"type": "core_state", "state": "idle", "source": spoke.spoke_id}
+                        )
+                        await websocket.send_json(
+                            {
+                                "type": "error",
+                                "error_code": type(exc).__name__,
+                                "detail": f"Audio pipeline error ({type(exc).__name__})",
+                            }
+                        )
     except WebSocketDisconnect:
         pass
     finally:
@@ -936,9 +948,13 @@ async def ws_telemetry_channel(
     hb_task = asyncio.create_task(heartbeat_loop())
     try:
         while True:
-            msg = await websocket.receive_json()
+            raw_text = await websocket.receive_text()
             orch.mesh.touch(spoke.spoke_id)
-            if isinstance(msg, dict) and msg.get("action") == "ping":
+            msg = _parse_ws_control(raw_text)
+            if msg is None:
+                await websocket.send_json({"type": "error", "detail": "Malformed telemetry control frame"})
+                continue
+            if msg.get("action") == "ping":
                 await websocket.send_json({"type": "pong", "ts": msg.get("ts")})
     except WebSocketDisconnect:
         pass

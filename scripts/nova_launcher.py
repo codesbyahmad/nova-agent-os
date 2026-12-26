@@ -42,7 +42,7 @@ HUB_DIR = ROOT / "hub"
 HUD_SCRIPT = ROOT / "spoke_windows" / "nova_hud.py"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
-LEGACY_PYTHON = Path(r"C:\Users\Dell\nova_agent_os\hub\venv\Scripts\python.exe")
+LEGACY_PYTHON = Path.home() / "nova_agent_os" / "hub" / "venv" / "Scripts" / "python.exe"
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CREATE_NEW_PROCESS_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)

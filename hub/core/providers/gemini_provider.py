@@ -19,7 +19,6 @@ from pydantic import BaseModel
 
 from .base import (
     ModelProvider,
-    ProviderCapabilityError,
     ProviderResponseError,
     ProviderUnavailableError,
 )

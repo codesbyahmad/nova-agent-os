@@ -14,10 +14,15 @@ $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Launcher = Join-Path $Root "scripts\nova_launcher.py"
 
-$Python = Join-Path $Root "hub\venv\Scripts\python.exe"
-if (-not (Test-Path $Python)) {
-  $Legacy = "C:\Users\Dell\nova_agent_os\hub\venv\Scripts\python.exe"
-  if (Test-Path $Legacy) { $Python = $Legacy } else { $Python = "python" }
+$Python = $env:NOVA_PYTHON
+if (-not $Python -or -not (Test-Path $Python)) {
+  $Candidates = @(
+    (Join-Path $Root "hub\venv\Scripts\python.exe"),
+    (Join-Path $Root "venv\Scripts\python.exe"),
+    (Join-Path $HOME "nova_agent_os\hub\venv\Scripts\python.exe")
+  )
+  $Python = ($Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1)
+  if (-not $Python) { $Python = "python" }
 }
 
 $LauncherArgs = @($Launcher, $Action)
